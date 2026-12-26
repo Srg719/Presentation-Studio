@@ -4,6 +4,27 @@ A native Windows desktop studio that turns a topic brief, lecture notes, team ro
 
 > Runs as a standalone Windows desktop app via Microsoft Edge WebView2 (no external browser tabs, no console window, and no Python installation required for end users).
 
+![Presentation Studio — Dark Mode Live Slide Stage](docs/screenshots/01_studio_dark_stage.png)
+
+---
+
+## Screenshots
+
+### `Review all` Pre-Export Workspace
+Inspect and edit every slide's title, bullets, and spoken script beside its live visual thumbnail before exporting. Regenerate with AI, upload a custom image, or jump straight to the slide editor.
+
+![Review all pre-export workspace](docs/screenshots/02_review_all.png)
+
+### 40 Built-in Templates & Custom Color Studio
+Switch between 6 structural architectures and 34 visual templates (`bht_*`), filter by category, search live, or customize colors with instant palette-matched diagram re-tinting.
+
+![40 built-in templates and custom color presets](docs/screenshots/03_templates_and_colors.png)
+
+### Light Theme & Slide Visual Studio
+Clean Light mode featuring per-slide editing, layout and presenter overrides, and 1,512 bundled offline Phosphor Bold vector icons.
+
+![Light theme and vector icon picker](docs/screenshots/04_studio_light_theme.png)
+
 ---
 
 ## Key Features
