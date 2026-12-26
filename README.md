@@ -42,7 +42,7 @@ Clean Light mode featuring per-slide editing, layout and presenter overrides, an
 
 ## Download (Windows 10 / 11)
 
-Grab the portable release archive from [**GitHub Releases (`v1.0.0`)**](https://github.com/Srg719/Presentation-Studio/releases/tag/v1.0.0):
+Grab the portable release archive from [**GitHub Releases (latest)**](https://github.com/Srg719/Presentation-Studio/releases/latest):
 
 1. Download and unzip `Presentation_Studio_Windows.zip`.
 2. Double-click `Presentation_Studio.exe` inside the extracted `Presentation_Studio` folder.

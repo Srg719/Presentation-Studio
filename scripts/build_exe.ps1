@@ -45,6 +45,7 @@ $BuildDir = Join-Path $RepoRoot "build"
 $DistDir = Join-Path $RepoRoot "dist"
 $OutFolder = Join-Path $DistDir "Presentation_Studio"
 $OutExe = Join-Path $OutFolder "Presentation_Studio.exe"
+$ExeConfigSrc = Join-Path $RepoRoot "app\Presentation_Studio.exe.config"
 $OutZip = Join-Path $DistDir "Presentation_Studio_Windows.zip"
 
 Write-Host "Building standalone native desktop (--onedir --windowed) executable on E:..."
@@ -98,6 +99,10 @@ if ($LASTEXITCODE -ne 0) {
 if (-not (Test-Path $OutExe)) {
     Write-Error "Expected executable not found at $OutExe"
     exit 1
+}
+
+if (Test-Path $ExeConfigSrc) {
+    Copy-Item -Path $ExeConfigSrc -Destination (Join-Path $OutFolder "Presentation_Studio.exe.config") -Force
 }
 
 $SizeBytes = (Get-ChildItem -Path $OutFolder -Recurse -File | Measure-Object -Property Length -Sum).Sum

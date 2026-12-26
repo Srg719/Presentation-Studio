@@ -7,9 +7,11 @@ import math
 import os
 import shutil
 import socket
+import subprocess
 import sys
 import threading
 import time
+import webbrowser
 from pathlib import Path
 
 
@@ -334,6 +336,103 @@ def _attach_native_welcome_splash(window) -> None:
     window.events.loaded += _on_loaded
 
 
+_NETFX_CONFIG_XML = (
+    '<?xml version="1.0" encoding="utf-8"?>\n'
+    "<configuration>\n"
+    "  <runtime>\n"
+    '    <loadFromRemoteSources enabled="true"/>\n'
+    "  </runtime>\n"
+    "</configuration>\n"
+)
+
+
+def _base_app_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent.parent
+
+
+def _prepare_netfx_runtime() -> Path | None:
+    """Configure .NET Framework AppDomain with loadFromRemoteSources=true.
+
+    Windows marks downloaded ZIPs and extracted DLLs with Zone.Identifier
+    (Mark-of-the-Web). Without this flag, pythonnet fails to load
+    Python.Runtime.Loader.Initialize from extracted DLLs.
+    """
+    base_dir = _base_app_dir()
+    exe_cfg = base_dir / "Presentation_Studio.exe.config"
+    if not exe_cfg.exists():
+        fallback_dir = base_dir / "studio_data"
+        try:
+            fallback_dir.mkdir(parents=True, exist_ok=True)
+            exe_cfg = fallback_dir / "netfx.config"
+            exe_cfg.write_text(_NETFX_CONFIG_XML, encoding="utf-8")
+        except OSError:
+            exe_cfg = None
+
+    if os.name == "nt":
+        try:
+            import clr_loader
+            import pythonnet
+
+            if not getattr(pythonnet, "_LOADED", False):
+                os.environ.setdefault("PYTHONNET_RUNTIME", "netfx")
+                if exe_cfg is not None and exe_cfg.exists():
+                    rt = clr_loader.get_netfx(domain="PresentationStudio", config_file=str(exe_cfg))
+                    pythonnet.set_runtime(rt)
+        except Exception as exc:
+            print(f"[netfx] runtime pre-config note: {exc}", file=sys.stderr, flush=True)
+    return exe_cfg
+
+
+def _find_app_browser() -> str | None:
+    """Locate Microsoft Edge or Google Chrome for standalone chromeless app-mode fallback."""
+    pf86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+    pf = os.environ.get("ProgramFiles", r"C:\Program Files")
+    local = os.environ.get("LOCALAPPDATA", "")
+
+    candidates = [
+        shutil.which("msedge"),
+        str(Path(pf86) / "Microsoft" / "Edge" / "Application" / "msedge.exe"),
+        str(Path(pf) / "Microsoft" / "Edge" / "Application" / "msedge.exe"),
+        str(Path(local) / "Microsoft" / "Edge" / "Application" / "msedge.exe") if local else "",
+        shutil.which("chrome"),
+        str(Path(pf) / "Google" / "Chrome" / "Application" / "chrome.exe"),
+        str(Path(pf86) / "Google" / "Chrome" / "Application" / "chrome.exe"),
+        str(Path(local) / "Google" / "Chrome" / "Application" / "chrome.exe") if local else "",
+    ]
+    for path_str in candidates:
+        if path_str and Path(path_str).is_file():
+            return path_str
+    return None
+
+
+def _launch_browser_app_mode(url: str, storage_dir: Path, server_thread: threading.Thread) -> None:
+    """Fallback launcher: open Edge/Chrome in standalone --app window (no browser tabs/bar)."""
+    browser = _find_app_browser()
+    if browser:
+        profile_dir = storage_dir.parent / "browser_app_profile"
+        profile_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            proc = subprocess.Popen([
+                browser,
+                f"--app={url}",
+                "--window-size=1400,880",
+                f"--user-data-dir={profile_dir}",
+            ])
+            proc.wait()
+            return
+        except OSError as exc:
+            print(f"[browser-fallback] app-mode launch failed: {exc}", file=sys.stderr, flush=True)
+
+    webbrowser.open(url)
+    try:
+        while server_thread.is_alive():
+            server_thread.join(timeout=0.5)
+    except KeyboardInterrupt:
+        pass
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Presentation Studio desktop application")
     parser.add_argument("--port", type=int, default=5055, help="Preferred local port (default: 5055)")
@@ -344,7 +443,37 @@ def main() -> int:
         action="store_true",
         help="Run the local API server without opening the native desktop window",
     )
+    parser.add_argument(
+        "--check-runtime",
+        dest="check_runtime",
+        action="store_true",
+        help="Verify .NET Framework / pythonnet / WebView2 imports and exit",
+    )
     args = parser.parse_args()
+
+    if args.check_runtime:
+        log_dir = _base_app_dir() / "studio_data"
+        try:
+            log_dir.mkdir(parents=True, exist_ok=True)
+            log_file = log_dir / "runtime_check.log"
+        except OSError:
+            log_file = None
+        try:
+            _prepare_netfx_runtime()
+            import webview  # noqa: F401
+            import webview.platforms.winforms  # noqa: F401
+
+            msg = "RUNTIME_OK"
+            if log_file is not None:
+                log_file.write_text(msg + "\n", encoding="utf-8")
+            print(msg, flush=True)
+            return 0
+        except Exception as exc:
+            msg = f"RUNTIME_FAIL: {exc}"
+            if log_file is not None:
+                log_file.write_text(msg + "\n", encoding="utf-8")
+            print(msg, file=sys.stderr, flush=True)
+            return 1
 
     port = _find_open_port(args.port)
     url = f"http://127.0.0.1:{port}"
@@ -369,33 +498,37 @@ def main() -> int:
             srv.shutdown()
         return 0
 
-    import webview
-
-    bridge = DesktopBridge()
-    window = webview.create_window(
-        "Presentation Studio",
-        url,
-        width=1400,
-        height=880,
-        min_size=(960, 640),
-        background_color="#111214",
-        text_select=True,
-        js_api=bridge,
-    )
-    bridge.set_window(window)
-    _attach_native_welcome_splash(window)
-
     storage_dir = ds.WORK_DIR / "studio_data" / "webview_storage"
     storage_dir.mkdir(parents=True, exist_ok=True)
     icon_path = APP_DIR / "static" / "studio_icon.ico"
 
     try:
+        _prepare_netfx_runtime()
+        import webview
+
+        bridge = DesktopBridge()
+        window = webview.create_window(
+            "Presentation Studio",
+            url,
+            width=1400,
+            height=880,
+            min_size=(960, 640),
+            background_color="#111214",
+            text_select=True,
+            js_api=bridge,
+        )
+        bridge.set_window(window)
+        _attach_native_welcome_splash(window)
+
         webview.start(
             gui="edgechromium",
             private_mode=False,
             storage_path=str(storage_dir),
             icon=str(icon_path) if icon_path.exists() else None,
         )
+    except Exception as exc:
+        print(f"[webview] falling back to standalone app browser: {exc}", file=sys.stderr, flush=True)
+        _launch_browser_app_mode(url, storage_dir, server_thread)
     finally:
         srv.shutdown()
     return 0
