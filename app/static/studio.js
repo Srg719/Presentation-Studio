@@ -974,8 +974,13 @@
           };
         });
         state.slide_overrides = nextOv;
+        if (slides.length >= 2 && slides.length !== state.slide_count) {
+          state.slide_count = slides.length;
+          if ($('slideCountRange')) $('slideCountRange').value = String(slides.length);
+          if ($('slideCountVal')) $('slideCountVal').textContent = slides.length + ' slides';
+        }
         state.aiScriptDrafted = true;
-        var srcName = res.data.provider === 'openai' ? 'ChatGPT (OpenAI)' : 'Gemini AI';
+        var srcName = res.data.provider_label || (res.data.provider === 'openai' ? 'ChatGPT (OpenAI)' : 'Gemini AI');
         _setDraftMsg('Drafted ' + slides.length + ' slides with ' + srcName + '. Review every slide on the right.', false);
         saveDraft();
         return fetchPreview().then(function () {
@@ -2806,6 +2811,56 @@
       togglePopover(pop.classList.contains('hidden'));
     });
     $('btnCloseAiKey').addEventListener('click', function () { togglePopover(false); });
+    if ($('btnTestAiKey')) {
+      $('btnTestAiKey').addEventListener('click', function () {
+        var btn = this;
+        var statusEl = $('aiTestStatus');
+        state.geminiApiKey = $('geminiKeyInput').value.trim();
+        state.geminiBaseUrl = $('geminiBaseUrlInput') ? $('geminiBaseUrlInput').value.trim() : '';
+        state.openaiApiKey = $('openaiKeyInput') ? $('openaiKeyInput').value.trim() : '';
+        state.openaiBaseUrl = $('openaiBaseUrlInput') ? $('openaiBaseUrlInput').value.trim() : '';
+        updateAiButtonUi();
+        refreshAiHint();
+        if (statusEl) {
+          statusEl.textContent = 'Testing API key...';
+          statusEl.style.color = 'var(--text-secondary)';
+          statusEl.classList.remove('hidden');
+        }
+        btn.disabled = true;
+        fetch('/api/test-ai-connection', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ai_provider: state.aiProvider || 'auto',
+            gemini_api_key: state.geminiApiKey,
+            gemini_base_url: state.geminiBaseUrl,
+            openai_api_key: state.openaiApiKey,
+            openai_base_url: state.openaiBaseUrl
+          })
+        })
+          .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
+          .then(function (res) {
+            btn.disabled = false;
+            if (!statusEl) return;
+            if (res.ok) {
+              statusEl.textContent = res.data.message || 'API key verified and ready.';
+              statusEl.style.color = 'var(--status-ok)';
+            } else {
+              statusEl.textContent = res.data.error || 'Key verification failed.';
+              statusEl.style.color = 'var(--status-err)';
+            }
+            statusEl.classList.remove('hidden');
+          })
+          .catch(function () {
+            btn.disabled = false;
+            if (statusEl) {
+              statusEl.textContent = 'Could not reach server to test key.';
+              statusEl.style.color = 'var(--status-err)';
+              statusEl.classList.remove('hidden');
+            }
+          });
+      });
+    }
     $('btnSaveAiKey').addEventListener('click', function () {
       state.geminiApiKey = $('geminiKeyInput').value.trim();
       state.geminiBaseUrl = $('geminiBaseUrlInput') ? $('geminiBaseUrlInput').value.trim() : '';

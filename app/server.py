@@ -307,6 +307,18 @@ def api_draft_ai_slides():
         return jsonify({"error": str(exc)}), 502
 
 
+@app.route("/api/test-ai-connection", methods=["POST"])
+def api_test_ai_connection():
+    payload = request.get_json(silent=True) or {}
+    try:
+        result = ds.test_ai_connection(payload)
+        return jsonify(result)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 502
+
+
 @app.route("/api/search-icons")
 def api_search_icons():
     query = (request.args.get("q") or "").strip()

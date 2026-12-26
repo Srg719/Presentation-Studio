@@ -195,11 +195,54 @@ def validate_ai_base_url(raw_url: str, default_url: str) -> str:
     return f"https://{host}{port_part}{path}"
 
 
+def format_http_error(exc: Exception, provider_label: str = "AI provider") -> str:
+    """Turn HTTPError/network exceptions into clear, key-safe user diagnostics."""
+    if isinstance(exc, HTTPError):
+        code = int(getattr(exc, "code", 0) or 0)
+        raw_msg = ""
+        err_code = ""
+        try:
+            body_txt = exc.read().decode("utf-8", errors="replace")
+            parsed = json.loads(body_txt)
+            err_obj = parsed.get("error") if isinstance(parsed, dict) else None
+            if isinstance(err_obj, dict):
+                raw_msg = str(err_obj.get("message") or "").strip()
+                err_code = str(err_obj.get("code") or err_obj.get("status") or "").strip()
+            elif isinstance(parsed, dict) and parsed.get("message"):
+                raw_msg = str(parsed["message"]).strip()
+            else:
+                raw_msg = body_txt[:220].strip()
+        except Exception:
+            raw_msg = str(exc.reason or "").strip()
+
+        low = f"{err_code} {raw_msg}".lower()
+        if code == 401 or "invalid_api_key" in low or "api_key_invalid" in low or "invalid x-api-key" in low:
+            return f"{provider_label}: Invalid API key (HTTP {code or 401}). Check for extra spaces or generate a new key."
+        if code == 429 and any(k in low for k in ("insufficient_quota", "billing", "exceeded your current quota", "credit")):
+            return (
+                f"{provider_label}: No API credits / quota exceeded (HTTP 429). "
+                "Note: ChatGPT Free/Plus web plans do not include OpenAI API credits — "
+                "add API billing, or use a free Gemini / Groq / OpenRouter key."
+            )
+        if code == 429:
+            return f"{provider_label}: Rate limit reached (HTTP 429). Wait a few seconds and try again."
+        if code == 403 and any(k in low for k in ("quota", "billing", "permission", "not enabled", "leaked")):
+            detail = raw_msg[:160] or "Access denied"
+            return f"{provider_label}: Access denied (HTTP 403) — {detail}"
+        short = raw_msg[:180] or str(exc.reason or "Request failed")
+        return f"{provider_label}: HTTP {code} — {short}"
+
+    return f"{provider_label}: {str(exc)[:180]}"
+
+
 def _extract_gemini_image_b64(data: dict[str, Any]) -> Optional[str]:
-    """Extract base64 image payload from a Gemini Interactions REST JSON response."""
+    """Extract base64 image payload from a Gemini Interactions / generateContent JSON response."""
     top = data.get("output_image")
     if isinstance(top, dict) and top.get("data"):
         return str(top["data"])
+    for out_item in (data.get("outputs") or []):
+        if isinstance(out_item, dict) and out_item.get("type") == "image" and out_item.get("data"):
+            return str(out_item["data"])
     for step in (data.get("steps") or []):
         if not isinstance(step, dict):
             continue
@@ -215,6 +258,15 @@ def _extract_gemini_image_b64(data: dict[str, Any]) -> Optional[str]:
                 inline = item.get("inlineData") or item.get("inline_data")
                 if isinstance(inline, dict) and inline.get("data"):
                     return str(inline["data"])
+    for cand in (data.get("candidates") or []):
+        if not isinstance(cand, dict):
+            continue
+        for part in ((cand.get("content") or {}).get("parts") or []):
+            if not isinstance(part, dict):
+                continue
+            inline = part.get("inlineData") or part.get("inline_data")
+            if isinstance(inline, dict) and inline.get("data"):
+                return str(inline["data"])
     return None
 
 
@@ -255,9 +307,11 @@ def _generate_gemini_image(
     timeout_s: int = 35,
     target_size: tuple[float, float] | None = (TARGET_W, TARGET_H),
 ) -> Optional[bytes]:
-    """Generate an image via Gemini Nano Banana (SDK when default host, else REST)."""
+    """Generate an image via Gemini Nano Banana (SDK + REST v1/v1beta multi-model fallback)."""
     base = validate_ai_base_url(base_url, _DEFAULT_GEMINI_BASE)
     aspect = _gemini_aspect_ratio(target_size)
+    image_models = ("gemini-nano-banana-2.1", "gemini-3.1-flash-lite-image", "gemini-2.5-flash-image")
+    last_err: str = ""
 
     # Path A: official google-genai SDK when installed & using default Google endpoint
     if not str(base_url or "").strip():
@@ -266,35 +320,49 @@ def _generate_gemini_image(
 
             client = genai.Client(api_key=api_key)
             if hasattr(client, "interactions"):
-                interaction = client.interactions.create(
-                    model="gemini-nano-banana-2.1",
-                    input=full_prompt,
-                    response_modalities=["image"],
-                    response_format={"type": "image", "aspect_ratio": aspect},
-                )
-                out_img = getattr(interaction, "output_image", None)
-                if out_img and getattr(out_img, "data", None):
-                    return base64.b64decode(out_img.data)
-        except Exception:
-            pass
+                for model_name in image_models:
+                    try:
+                        interaction = client.interactions.create(
+                            model=model_name,
+                            input=full_prompt,
+                            response_modalities=["image"],
+                            response_format={"type": "image", "aspect_ratio": aspect},
+                        )
+                        out_img = getattr(interaction, "output_image", None)
+                        if out_img and getattr(out_img, "data", None):
+                            return base64.b64decode(out_img.data)
+                    except Exception as exc:
+                        last_err = format_http_error(exc, f"Gemini ({model_name})")
+        except Exception as exc:
+            last_err = format_http_error(exc, "Gemini SDK")
 
     # Path B: zero-dependency HTTPS REST (works inside standalone .exe and custom Gemini proxies)
     base_root = re.sub(r"/(v1beta|v1)$", "", base, flags=re.IGNORECASE).rstrip("/")
-    endpoint = f"{base_root}/v1beta/interactions"
-    data = _post_json(
-        endpoint,
-        {
-            "model": "gemini-nano-banana-2.1",
-            "input": full_prompt,
-            "response_modalities": ["image"],
-            "response_format": {"type": "image", "aspect_ratio": aspect},
-        },
-        headers={"x-goog-api-key": api_key},
-        timeout_s=timeout_s,
-    )
-    b64 = _extract_gemini_image_b64(data)
-    if b64:
-        return base64.b64decode(b64)
+    for model_name in image_models:
+        for api_ver in ("v1", "v1beta"):
+            endpoint = f"{base_root}/{api_ver}/interactions"
+            try:
+                data = _post_json(
+                    endpoint,
+                    {
+                        "model": model_name,
+                        "input": full_prompt,
+                        "response_modalities": ["image"],
+                        "response_format": {"type": "image", "aspect_ratio": aspect},
+                    },
+                    headers={"x-goog-api-key": api_key},
+                    timeout_s=timeout_s,
+                )
+                b64 = _extract_gemini_image_b64(data)
+                if b64:
+                    return base64.b64decode(b64)
+            except Exception as exc:
+                last_err = format_http_error(exc, f"Gemini ({model_name})")
+                if isinstance(exc, HTTPError) and exc.code in (401, 429):
+                    raise RuntimeError(last_err) from exc
+                continue
+    if last_err:
+        raise RuntimeError(last_err)
     return None
 
 

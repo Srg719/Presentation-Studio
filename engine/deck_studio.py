@@ -1172,32 +1172,129 @@ def _fit_image_size(img_path: Path, max_w: float, max_h: float) -> tuple[float, 
     return iw * ratio, ih * ratio
 
 
+def _extract_json_payload(raw_text: str) -> Any:
+    """Robustly parse JSON from AI output (strips markdown fences & surrounding prose)."""
+    import json
+
+    txt = str(raw_text or "").strip()
+    if not txt:
+        raise ValueError("Empty AI response")
+
+    # Prefer fenced JSON block if present anywhere in the reply
+    fenced = re.search(r"```(?:json)?\s*([\s\S]*?)```", txt, flags=re.IGNORECASE)
+    if fenced:
+        txt = fenced.group(1).strip()
+
+    try:
+        return json.loads(txt)
+    except Exception:
+        pass
+
+    # Fall back to slicing the outermost JSON array or object
+    for open_ch, close_ch in (("[", "]"), ("{", "}")):
+        start = txt.find(open_ch)
+        end = txt.rfind(close_ch)
+        if start != -1 and end > start:
+            try:
+                return json.loads(txt[start : end + 1])
+            except Exception:
+                continue
+    raise ValueError("AI reply did not contain valid JSON slides")
+
+
 def _normalize_ai_slides_json(
     raw_text: str,
     topic: str,
     slide_count: int,
     assignments: list[dict[str, Any]],
 ) -> Optional[list[dict[str, Any]]]:
-    import json
-
-    cleaned = re.sub(r"^```json\s*|\s*```$", "", str(raw_text or "").strip(), flags=re.IGNORECASE).strip()
-    data = json.loads(cleaned)
-    if not isinstance(data, list) or len(data) != slide_count:
+    data = _extract_json_payload(raw_text)
+    if isinstance(data, dict):
+        if isinstance(data.get("slides"), list):
+            data = data["slides"]
+        else:
+            list_vals = [v for v in data.values() if isinstance(v, list)]
+            data = list_vals[0] if list_vals else []
+    if not isinstance(data, list) or not data:
         return None
+
+    items = [it for it in data if isinstance(it, dict)]
+    if not items:
+        return None
+    if len(items) > slide_count:
+        items = items[:slide_count]
+
     out = []
-    for i, item in enumerate(data):
+    for i, item in enumerate(items):
         owner = _member_for_slide(assignments, i + 1)
+        raw_bullets = item.get("bullets") or item.get("points") or []
+        if isinstance(raw_bullets, str):
+            raw_bullets = [ln.strip(" -*•\t") for ln in raw_bullets.splitlines() if ln.strip()]
+        bullets: list[str] = []
+        for b in list(raw_bullets)[:4]:
+            if isinstance(b, dict):
+                txt_b = str(b.get("text") or b.get("point") or b.get("title") or "").strip()
+            else:
+                txt_b = str(b).strip()
+            if txt_b:
+                bullets.append(txt_b)
         out.append({
             "num": i + 1,
             "section": str(item.get("section") or "Core concept")[:24],
             "title": str(item.get("title") or f"{topic} — Slide {i + 1}")[:68],
-            "bullets": [str(b) for b in (item.get("bullets") or [])[:4]],
-            "spoken": str(item.get("spoken") or "").strip(),
+            "bullets": bullets,
+            "spoken": str(item.get("spoken") or item.get("notes") or item.get("script") or "").strip(),
             "presenter_name": owner["name"],
             "presenter_id": owner["id"],
             "motion_key": pick_motion_key(topic, i),
         })
     return out
+
+
+def _extract_gemini_text(data: dict[str, Any]) -> str:
+    """Extract text from Gemini Interactions (v1/v1beta) or classic generateContent JSON."""
+    raw_text = str(data.get("output_text") or "")
+    if raw_text:
+        return raw_text
+    parts_out: list[str] = []
+    for out_item in (data.get("outputs") or []):
+        if isinstance(out_item, dict) and out_item.get("text"):
+            parts_out.append(str(out_item["text"]))
+    for step in (data.get("steps") or []):
+        if not isinstance(step, dict):
+            continue
+        for key_name in ("content", "parts"):
+            for part in (step.get(key_name) or []):
+                if isinstance(part, dict) and part.get("text"):
+                    parts_out.append(str(part["text"]))
+    if not parts_out:
+        for cand in (data.get("candidates") or []):
+            if not isinstance(cand, dict):
+                continue
+            for part in ((cand.get("content") or {}).get("parts") or []):
+                if isinstance(part, dict) and part.get("text"):
+                    parts_out.append(str(part["text"]))
+    return "\n".join(parts_out).strip()
+
+
+def _resolve_openai_compat_target(api_key: str, base_url: str = "") -> tuple[str, list[str], str]:
+    """Auto-detect OpenAI, OpenRouter, or Groq endpoint & model chain from key prefix or URL."""
+    key = (api_key or "").strip()
+    cleaned_url = str(base_url or "").strip()
+    if not cleaned_url:
+        if key.startswith("sk-or-"):
+            return "https://openrouter.ai/api/v1", ["openai/gpt-4o-mini", "google/gemini-2.0-flash-001"], "OpenRouter"
+        if key.startswith("gsk_"):
+            return "https://api.groq.com/openai/v1", ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"], "Groq"
+        return "https://api.openai.com/v1", ["gpt-4o-mini", "gpt-4.1-mini", "gpt-4o"], "OpenAI"
+
+    validated = img_studio.validate_ai_base_url(cleaned_url, "https://api.openai.com/v1")
+    low = validated.lower()
+    if "openrouter.ai" in low:
+        return validated, ["openai/gpt-4o-mini", "google/gemini-2.0-flash-001"], "OpenRouter"
+    if "groq.com" in low:
+        return validated, ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"], "Groq"
+    return validated, ["gpt-4o-mini", "gpt-4.1-mini", "gpt-4o"], "OpenAI-compatible"
 
 
 DIRECT_CONTENT_VOICE_RULES = (
@@ -1274,8 +1371,9 @@ def _try_gemini_slides(
     key_points: str = "",
     tone: str = "academic",
     extra_instructions: str = "",
+    errors_out: Optional[list[str]] = None,
 ) -> Optional[list[dict[str, Any]]]:
-    """Generate structured slides & spoken script using Gemini (SDK or zero-dep REST fallback)."""
+    """Generate structured slides & spoken script using Gemini (SDK + REST multi-model fallback)."""
     key = (api_key or "").strip() or (os.environ.get("GEMINI_API_KEY") or "").strip()
     if not key:
         return None
@@ -1290,38 +1388,73 @@ def _try_gemini_slides(
         extra_instructions=extra_instructions,
         context_text=context_text,
     )
+    models = ("gemini-helium", "gemini-3.5-flash-lite", "gemini-flash-latest")
+    last_err = ""
+
     if not str(base_url or "").strip():
         try:
             from google import genai
 
             client = genai.Client(api_key=key)
             if hasattr(client, "interactions"):
-                interaction = client.interactions.create(model="gemini-helium", input=prompt)
-                raw = getattr(interaction, "output_text", None) or ""
-                parsed = _normalize_ai_slides_json(raw, topic, slide_count, assignments)
-                if parsed:
-                    return parsed
-        except Exception:
-            pass
+                for model_name in models:
+                    try:
+                        interaction = client.interactions.create(model=model_name, input=prompt)
+                        raw = getattr(interaction, "output_text", None) or ""
+                        parsed = _normalize_ai_slides_json(raw, topic, slide_count, assignments)
+                        if parsed:
+                            return parsed
+                    except Exception as exc:
+                        last_err = img_studio.format_http_error(exc, f"Gemini ({model_name})")
+        except Exception as exc:
+            last_err = img_studio.format_http_error(exc, "Gemini SDK")
+
     try:
         base = img_studio.validate_ai_base_url(base_url, "https://generativelanguage.googleapis.com")
         base_root = re.sub(r"/(v1beta|v1)$", "", base, flags=re.IGNORECASE).rstrip("/")
-        data = img_studio._post_json(
-            f"{base_root}/v1beta/interactions",
-            {"model": "gemini-helium", "input": prompt},
-            headers={"x-goog-api-key": key},
-            timeout_s=45,
-        )
-        raw_text = str(data.get("output_text") or "")
-        if not raw_text:
-            for step in (data.get("steps") or []):
-                for key_name in ("content", "parts"):
-                    for part in (step.get(key_name) or []):
-                        if isinstance(part, dict) and part.get("text"):
-                            raw_text += str(part["text"])
-        return _normalize_ai_slides_json(raw_text, topic, slide_count, assignments)
-    except Exception:
-        return None
+        for model_name in models:
+            for api_ver in ("v1", "v1beta"):
+                try:
+                    data = img_studio._post_json(
+                        f"{base_root}/{api_ver}/interactions",
+                        {"model": model_name, "input": prompt},
+                        headers={"x-goog-api-key": key},
+                        timeout_s=45,
+                    )
+                    raw_text = _extract_gemini_text(data)
+                    parsed = _normalize_ai_slides_json(raw_text, topic, slide_count, assignments)
+                    if parsed:
+                        return parsed
+                    last_err = f"Gemini ({model_name}): Response was not valid slide JSON."
+                except Exception as exc:
+                    last_err = img_studio.format_http_error(exc, f"Gemini ({model_name})")
+                    if "Invalid API key" in last_err or "No API credits" in last_err:
+                        if errors_out is not None:
+                            errors_out.append(last_err)
+                        return None
+                    continue
+
+        # Classic generateContent fallback
+        try:
+            data = img_studio._post_json(
+                f"{base_root}/v1beta/models/gemini-flash-latest:generateContent",
+                {"contents": [{"parts": [{"text": prompt}]}]},
+                headers={"x-goog-api-key": key},
+                timeout_s=45,
+            )
+            raw_text = _extract_gemini_text(data)
+            parsed = _normalize_ai_slides_json(raw_text, topic, slide_count, assignments)
+            if parsed:
+                return parsed
+            last_err = "Gemini (generateContent): Response was not valid slide JSON."
+        except Exception as exc:
+            last_err = img_studio.format_http_error(exc, "Gemini (generateContent)")
+    except Exception as exc:
+        last_err = img_studio.format_http_error(exc, "Gemini")
+
+    if errors_out is not None and last_err:
+        errors_out.append(last_err)
+    return None
 
 
 def _try_openai_slides(
@@ -1337,8 +1470,12 @@ def _try_openai_slides(
     key_points: str = "",
     tone: str = "academic",
     extra_instructions: str = "",
+    errors_out: Optional[list[str]] = None,
+    provider_label_out: Optional[list[str]] = None,
 ) -> Optional[list[dict[str, Any]]]:
-    """Generate structured slides & spoken script using ChatGPT / OpenAI (or compatible HTTPS endpoint)."""
+    """Generate structured slides & spoken script using OpenAI / OpenRouter / Groq."""
+    from urllib.error import HTTPError as _HTTPError
+
     key = (api_key or "").strip() or (os.environ.get("OPENAI_API_KEY") or "").strip()
     if not key:
         return None
@@ -1353,27 +1490,54 @@ def _try_openai_slides(
         extra_instructions=extra_instructions,
         context_text=context_text,
     )
+    last_err = ""
     try:
-        base = img_studio.validate_ai_base_url(base_url, "https://api.openai.com/v1")
-        data = img_studio._post_json(
-            f"{base}/chat/completions",
-            {
-                "model": "gpt-4o-mini",
+        base, models, label = _resolve_openai_compat_target(key, base_url)
+        if provider_label_out is not None:
+            provider_label_out.append(label)
+        for model_name in models:
+            req_payload: dict[str, Any] = {
+                "model": model_name,
                 "messages": [{"role": "user", "content": prompt}],
                 "temperature": 0.6,
-            },
-            headers={"Authorization": f"Bearer {key}"},
-            timeout_s=45,
-        )
-        choices = data.get("choices") or []
-        raw_text = str(((choices[0] or {}).get("message") or {}).get("content") or "") if choices else ""
-        return _normalize_ai_slides_json(raw_text, topic, slide_count, assignments)
-    except Exception:
-        return None
+            }
+            try:
+                data = img_studio._post_json(
+                    f"{base}/chat/completions",
+                    req_payload,
+                    headers={"Authorization": f"Bearer {key}"},
+                    timeout_s=45,
+                )
+            except _HTTPError as exc:
+                last_err = img_studio.format_http_error(exc, f"{label} ({model_name})")
+                if "Invalid API key" in last_err or "No API credits" in last_err or "Rate limit" in last_err:
+                    if errors_out is not None:
+                        errors_out.append(last_err)
+                    return None
+                continue
+            except Exception as exc:
+                last_err = img_studio.format_http_error(exc, f"{label} ({model_name})")
+                continue
+
+            choices = data.get("choices") or []
+            raw_text = str(((choices[0] or {}).get("message") or {}).get("content") or "") if choices else ""
+            try:
+                parsed = _normalize_ai_slides_json(raw_text, topic, slide_count, assignments)
+                if parsed:
+                    return parsed
+                last_err = f"{label} ({model_name}): Response was not valid slide JSON."
+            except Exception as exc:
+                last_err = f"{label} ({model_name}): Could not parse JSON slides ({str(exc)[:100]})."
+    except Exception as exc:
+        last_err = img_studio.format_http_error(exc, "OpenAI-compatible")
+
+    if errors_out is not None and last_err:
+        errors_out.append(last_err)
+    return None
 
 
 def draft_ai_slides(config: dict[str, Any]) -> dict[str, Any]:
-    """Draft high-quality slides & spoken script strictly using connected Gemini / ChatGPT."""
+    """Draft high-quality slides & spoken script strictly using connected Gemini / ChatGPT / OpenRouter / Groq."""
     topic = str(config.get("topic") or "").strip()
     if not topic:
         raise ValueError("Enter a presentation topic before generating a script with AI.")
@@ -1396,6 +1560,12 @@ def draft_ai_slides(config: dict[str, Any]) -> dict[str, Any]:
     req_oai_key = str(config.get("openai_api_key") or "").strip() or (os.environ.get("OPENAI_API_KEY") or "").strip() or None
     gem_base = str(config.get("gemini_base_url") or "").strip()
     oai_base = str(config.get("openai_base_url") or "").strip()
+
+    # Auto-rescue a Gemini key pasted into the ChatGPT/OpenAI field
+    if req_oai_key and req_oai_key.startswith("AIza") and not req_gem_key:
+        req_gem_key = req_oai_key
+        req_oai_key = None
+
     if gem_base:
         img_studio.validate_ai_base_url(gem_base, "https://generativelanguage.googleapis.com")
     if oai_base:
@@ -1414,6 +1584,7 @@ def draft_ai_slides(config: dict[str, Any]) -> dict[str, Any]:
     ).strip()
     context_text = str(config.get("context_text") or config.get("own_script") or "").strip()
 
+    errors: list[str] = []
     order = ("openai", "gemini") if ai_provider == "openai" else ("gemini", "openai")
     for prov in order:
         if prov == "gemini" and req_gem_key:
@@ -1430,10 +1601,12 @@ def draft_ai_slides(config: dict[str, Any]) -> dict[str, Any]:
                 key_points=key_points,
                 tone=tone,
                 extra_instructions=extra_instructions,
+                errors_out=errors,
             )
             if res:
                 return {"slides": res, "provider": "gemini"}
         elif prov == "openai" and req_oai_key:
+            lbls: list[str] = []
             res = _try_openai_slides(
                 topic,
                 slide_count,
@@ -1447,14 +1620,83 @@ def draft_ai_slides(config: dict[str, Any]) -> dict[str, Any]:
                 key_points=key_points,
                 tone=tone,
                 extra_instructions=extra_instructions,
+                errors_out=errors,
+                provider_label_out=lbls,
             )
             if res:
-                return {"slides": res, "provider": "openai"}
+                return {"slides": res, "provider": "openai", "provider_label": lbls[0] if lbls else "OpenAI"}
 
-    raise RuntimeError(
-        "AI provider did not return valid slides. Check your API key, endpoint URL, "
-        "quota, or internet connection."
-    )
+    detail = " | ".join(errors) if errors else "No valid slide JSON returned."
+    raise RuntimeError(detail)
+
+
+def test_ai_connection(config: dict[str, Any]) -> dict[str, Any]:
+    """Perform a lightweight live API key verification ping (never logs or stores keys)."""
+    ai_provider = str(config.get("ai_provider") or "auto").strip().lower()
+    req_gem_key = str(config.get("gemini_api_key") or "").strip() or (os.environ.get("GEMINI_API_KEY") or "").strip() or None
+    req_oai_key = str(config.get("openai_api_key") or "").strip() or (os.environ.get("OPENAI_API_KEY") or "").strip() or None
+    gem_base = str(config.get("gemini_base_url") or "").strip()
+    oai_base = str(config.get("openai_base_url") or "").strip()
+
+    if req_oai_key and req_oai_key.startswith("AIza") and not req_gem_key:
+        req_gem_key = req_oai_key
+        req_oai_key = None
+
+    if gem_base:
+        img_studio.validate_ai_base_url(gem_base, "https://generativelanguage.googleapis.com")
+    if oai_base:
+        img_studio.validate_ai_base_url(oai_base, "https://api.openai.com/v1")
+
+    if not req_gem_key and not req_oai_key:
+        raise ValueError("Enter a Gemini, ChatGPT/OpenAI, OpenRouter, or Groq API key first.")
+
+    errors: list[str] = []
+    order = ("openai", "gemini") if ai_provider == "openai" else ("gemini", "openai")
+    for prov in order:
+        if prov == "gemini" and req_gem_key:
+            try:
+                base = img_studio.validate_ai_base_url(gem_base, "https://generativelanguage.googleapis.com")
+                base_root = re.sub(r"/(v1beta|v1)$", "", base, flags=re.IGNORECASE).rstrip("/")
+                data = img_studio._post_json(
+                    f"{base_root}/v1beta/interactions",
+                    {"model": "gemini-helium", "input": "Reply with OK"},
+                    headers={"x-goog-api-key": req_gem_key},
+                    timeout_s=20,
+                )
+                if _extract_gemini_text(data) or data.get("id"):
+                    return {
+                        "ok": True,
+                        "provider": "gemini",
+                        "model": "gemini-helium",
+                        "message": "Gemini API key verified and ready.",
+                    }
+            except Exception as exc:
+                errors.append(img_studio.format_http_error(exc, "Gemini"))
+        elif prov == "openai" and req_oai_key:
+            try:
+                base, models, label = _resolve_openai_compat_target(req_oai_key, oai_base)
+                model_name = models[0]
+                data = img_studio._post_json(
+                    f"{base}/chat/completions",
+                    {
+                        "model": model_name,
+                        "messages": [{"role": "user", "content": "Reply with OK"}],
+                        "max_tokens": 8,
+                    },
+                    headers={"Authorization": f"Bearer {req_oai_key}"},
+                    timeout_s=20,
+                )
+                if data.get("choices"):
+                    return {
+                        "ok": True,
+                        "provider": "openai",
+                        "model": model_name,
+                        "message": f"{label} key verified ({model_name}).",
+                    }
+            except Exception as exc:
+                errors.append(img_studio.format_http_error(exc, "OpenAI-compatible"))
+
+    raise RuntimeError(" | ".join(errors) if errors else "Could not verify AI key.")
 
 
 def generate_deck_images(

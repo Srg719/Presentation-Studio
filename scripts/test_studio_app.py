@@ -1014,6 +1014,74 @@ def main() -> None:
         assert "Reviewed Slide 1" in rev_txt and "Verified fact 3B" in rev_txt
         print("[OK] Review-first /api/generate-deck-images-stream (400 gate, monotonic stream, reviewed export QA=0) passed")
 
+        # 17. Resilient AI JSON parser, key-prefix auto-routing, exact HTTP error propagation & /api/test-ai-connection
+        asg2 = ds.assign_slides_to_members([{"name": "Alex", "id": "1"}], 3)
+        wrapped_prose = (
+            "Here are your slides!\n```json\n"
+            '{"slides":[{"title":"Lung Recovery","section":"Timeline","bullets":[{"text":"Oxygen levels rise fast"},"Cilia clear mucus"],"spoken":"Within hours, carbon monoxide clears."},'
+            '{"title":"Heart Risk Drops","section":"Long term","bullets":["Lower blood pressure"],"spoken":"Cardiovascular risk drops steadily."}]}'
+            "\n```\nHope this helps!"
+        )
+        parsed_w = ds._normalize_ai_slides_json(wrapped_prose, "Quitting Smoking", 3, asg2)
+        assert parsed_w and len(parsed_w) == 2 and parsed_w[0]["title"] == "Lung Recovery"
+        assert parsed_w[0]["bullets"] == ["Oxygen levels rise fast", "Cilia clear mucus"]
+
+        u_or, m_or, l_or = ds._resolve_openai_compat_target("sk-or-v1-test123", "")
+        assert "openrouter.ai" in u_or and l_or == "OpenRouter" and m_or
+        u_gq, m_gq, l_gq = ds._resolve_openai_compat_target("gsk_test123", "")
+        assert "groq.com" in u_gq and l_gq == "Groq" and m_gq
+
+        # Exact 429 insufficient_quota error surfaces clearly instead of generic text
+        quota_body = b'{"error":{"message":"You exceeded your current quota, please check your plan and billing details.","code":"insufficient_quota"}}'
+        http_quota = HTTPError("https://api.openai.com/v1/chat/completions", 429, "Too Many Requests", {}, io.BytesIO(quota_body))
+        with mock.patch.object(img_studio, "_post_json", side_effect=http_quota):
+            r_quota = client.post("/api/draft-ai-slides", json={
+                "topic": "Smoking effect",
+                "slide_count": 3,
+                "ai_provider": "openai",
+                "openai_api_key": "sk-test-empty-credits",
+            })
+        assert r_quota.status_code == 502
+        q_err = (r_quota.get_json() or {}).get("error", "")
+        assert "No API credits" in q_err and "ChatGPT Free/Plus" in q_err, f"Unexpected quota error: {q_err}"
+
+        # Exact 401 invalid_api_key error surfaces clearly
+        auth_body = b'{"error":{"message":"Incorrect API key provided.","code":"invalid_api_key"}}'
+        http_401 = HTTPError("https://api.openai.com/v1/chat/completions", 401, "Unauthorized", {}, io.BytesIO(auth_body))
+        with mock.patch.object(img_studio, "_post_json", side_effect=http_401):
+            r_401 = client.post("/api/draft-ai-slides", json={
+                "topic": "Smoking effect",
+                "slide_count": 3,
+                "openai_api_key": "sk-bad-key",
+            })
+        assert r_401.status_code == 502
+        assert "Invalid API key" in (r_401.get_json() or {}).get("error", "")
+
+        # Gemini key pasted into ChatGPT/OpenAI field auto-rescues to Gemini
+        gem_ok_text = {"output_text": '[{"title":"Nicotine Withdrawal","section":"Short term","bullets":["Cravings peak early"],"spoken":"Withdrawal symptoms fade after several weeks."}]'}
+        with mock.patch.object(img_studio, "_post_json", return_value=gem_ok_text):
+            r_rescue = client.post("/api/draft-ai-slides", json={
+                "topic": "Quitting smoking",
+                "slide_count": 2,
+                "ai_provider": "openai",
+                "openai_api_key": "AIzaSyTestMisplacedKey",
+            })
+        assert r_rescue.status_code == 200, r_rescue.get_data(as_text=True)
+        assert r_rescue.get_json()["provider"] == "gemini"
+
+        # /api/test-ai-connection route checks (400 missing, 200 ok, 502 quota)
+        with mock.patch.dict("os.environ", {"GEMINI_API_KEY": "", "OPENAI_API_KEY": ""}, clear=False):
+            r_tc_no = client.post("/api/test-ai-connection", json={})
+        assert r_tc_no.status_code == 400
+        with mock.patch.object(img_studio, "_post_json", return_value={"choices": [{"message": {"content": "OK"}}]}):
+            r_tc_ok = client.post("/api/test-ai-connection", json={"openai_api_key": "gsk_test123"})
+        assert r_tc_ok.status_code == 200 and "Groq" in r_tc_ok.get_json()["message"]
+        http_quota2 = HTTPError("https://api.openai.com/v1/chat/completions", 429, "Too Many Requests", {}, io.BytesIO(quota_body))
+        with mock.patch.object(img_studio, "_post_json", side_effect=http_quota2):
+            r_tc_q = client.post("/api/test-ai-connection", json={"openai_api_key": "sk-test-empty"})
+        assert r_tc_q.status_code == 502 and "No API credits" in (r_tc_q.get_json() or {}).get("error", "")
+        print("[OK] Resilient JSON parser, key auto-routing, exact HTTP diagnostics & /api/test-ai-connection passed")
+
         print("\nALL PRESENTATION STUDIO TESTS PASSED.")
     finally:
         for fp in created_files:
