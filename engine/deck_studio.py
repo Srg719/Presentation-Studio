@@ -596,20 +596,24 @@ def _member_for_slide(assignments: list[dict[str, Any]], slide_num: int) -> dict
 
 
 def pick_motion_key(topic: str, slide_index: int) -> str:
-    """Choose a relevant domain diagram from assets/motion_kit based on topic keywords."""
+    """Choose a relevant domain diagram from assets/motion_kit using whole-word matches.
+
+    Returns ``""`` for topics outside the bundled CS/ML/BCI/Cyber/Economics diagram set
+    so unrelated charts never appear on health, humanities, science, or general decks.
+    """
     t = (topic or "").lower()
-    if any(k in t for k in ("bci", "eeg", "brain", "neuro", "signal")):
+    if re.search(r"\b(?:bci|eeg|brain|neuro|neural\s+signal|signal\s+processing)\b", t):
         seq = ["bci_eeg", "neural_network", "system_pipeline", "kpi_bars"]
-    elif any(k in t for k in ("cyber", "security", "network", "hack", "attack", "firewall", "zero-trust", "kali")):
+    elif re.search(r"\b(?:cyber|cybersecurity|security|network|networking|hack|hacking|attack|firewall|zero[-\s]?trust|kali)\b", t):
         seq = ["cyber_radar", "system_pipeline", "kpi_bars", "neural_network"]
-    elif any(k in t for k in ("econ", "demand", "supply", "market", "price", "gdp", "inflation", "eco")):
+    elif re.search(r"\b(?:econ|economics|demand|supply|market|price|gdp|inflation|macroeconomics|microeconomics)\b", t):
         seq = ["econ_supply_demand", "kpi_bars", "system_pipeline"]
-    elif any(k in t for k in ("dsa", "algorithm", "sort", "graph", "tree", "code", "icpc", "cp", "cse")):
+    elif re.search(r"\b(?:dsa|algorithm|algorithms|sorting|sort|graph|graphs|tree|trees|icpc|coding|programming|data\s+structures)\b", t):
         seq = ["sorting_dsa", "system_pipeline", "kpi_bars", "neural_network"]
-    elif any(k in t for k in ("ai", "ml", "machine learning", "deep learning", "neural", "model", "llm", "vision")):
+    elif re.search(r"\b(?:ai|ml|machine\s+learning|deep\s+learning|neural\s+network|neural\s+networks|llm|computer\s+vision|artificial\s+intelligence)\b", t):
         seq = ["neural_network", "system_pipeline", "kpi_bars", "bci_eeg"]
     else:
-        seq = ["system_pipeline", "kpi_bars", "neural_network", "econ_supply_demand"]
+        return ""
     return seq[slide_index % len(seq)]
 
 
@@ -1813,6 +1817,52 @@ def generate_deck_images(
     }
 
 
+_ICON_FALLBACK_POOL: tuple[str, ...] = (
+    "lightbulb", "chart-bar", "shield-check", "brain", "target",
+    "book-open", "globe", "trend-up", "atom", "presentation-chart",
+    "stack", "compass", "sparkle", "check-circle", "users-three",
+)
+
+
+def _resolve_fallback_visual_plate(
+    sl_data: dict[str, Any],
+    topic: str,
+    canvas_hex: str,
+    panel_hex: str,
+    primary_hex: str,
+    secondary_hex: str,
+    used_icons: set[str],
+) -> tuple[Path, str]:
+    """Render a distinct palette-matched offline vector icon plate when a slide has no custom image or matched diagram."""
+    query = f"{sl_data.get('title', '')} {sl_data.get('section', '')} {topic}".strip()
+    hits = icon_studio.search_icons(query, limit=12)
+    chosen = ""
+    for h in hits:
+        name = str(h.get("name") or "").strip()
+        if name and name not in used_icons:
+            chosen = name
+            break
+    if not chosen:
+        for fb in _ICON_FALLBACK_POOL:
+            if fb not in used_icons:
+                chosen = fb
+                break
+    if not chosen:
+        chosen = hits[0]["name"] if hits else _ICON_FALLBACK_POOL[len(used_icons) % len(_ICON_FALLBACK_POOL)]
+    used_icons.add(chosen)
+    caption = str(sl_data.get("title") or chosen.replace("-", " ").title())[:44]
+    meta = icon_studio.render_icon_plate(
+        chosen,
+        canvas_hex=canvas_hex,
+        panel_hex=panel_hex,
+        primary_hex=primary_hex,
+        secondary_hex=secondary_hex,
+        label=caption,
+        save_dir=SLIDE_IMAGES_DIR,
+    )
+    return Path(meta["path"]), str(sl_data.get("title") or caption)
+
+
 def fill_deck_icon_visuals(config: dict[str, Any]) -> dict[str, Any]:
     """Generate distinct, palette-matched offline vector icon plates for slides without custom visuals."""
     plan = build_slide_plan({**config, "preview_only": True})
@@ -1824,11 +1874,6 @@ def fill_deck_icon_visuals(config: dict[str, Any]) -> dict[str, Any]:
         return {"images": {}, "generated": 0, "requested": 0}
 
     tpl_d = plan["template"]
-    fallback_pool = (
-        "lightbulb", "chart-bar", "shield-check", "brain", "target",
-        "book-open", "globe", "trend-up", "atom", "presentation-chart",
-        "layers", "compass", "sparkle", "check-circle", "users-three",
-    )
     used_icons: set[str] = set()
     images_map: dict[str, dict[str, str]] = {}
 
@@ -1842,12 +1887,12 @@ def fill_deck_icon_visuals(config: dict[str, Any]) -> dict[str, Any]:
                 chosen = name
                 break
         if not chosen:
-            for fb in fallback_pool:
+            for fb in _ICON_FALLBACK_POOL:
                 if fb not in used_icons:
                     chosen = fb
                     break
         if not chosen:
-            chosen = hits[0]["name"] if hits else fallback_pool[idx_t % len(fallback_pool)]
+            chosen = hits[0]["name"] if hits else _ICON_FALLBACK_POOL[idx_t % len(_ICON_FALLBACK_POOL)]
         used_icons.add(chosen)
         meta = icon_studio.render_icon_plate(
             chosen,
@@ -1978,8 +2023,10 @@ def build_slide_plan(config: dict[str, Any]) -> dict[str, Any]:
                     sl["bullets"] = clean_b[:6]
             if "spoken" in ov and ov["spoken"] is not None:
                 sl["spoken"] = str(ov["spoken"]).strip()
-            if "motion_key" in ov and ov["motion_key"] in mk.MOTION_CATALOG:
-                sl["motion_key"] = ov["motion_key"]
+            if "motion_key" in ov:
+                ov_mk = str(ov.get("motion_key") or "").strip()
+                if ov_mk == "" or ov_mk in mk.MOTION_CATALOG:
+                    sl["motion_key"] = ov_mk
             if "custom_image" in ov:
                 sl["custom_image"] = _resolve_slide_image_meta(ov["custom_image"])
             if "layout_override" in ov:
@@ -2469,6 +2516,7 @@ def export_pptx(plan: dict[str, Any], out_path: Path) -> dict[str, Any]:
         _write_speaker_notes(s2, embed_notes, f"Introduce the team ({plan['group_name']}) and acknowledge {plan['faculty_name']}.")
 
     # 3. Content Slides (6 visual architectures + text_focus + per-slide layout override)
+    used_fallback_icons: set[str] = set()
     for idx, sl_data in enumerate(plan["slides"]):
         step_idx += 1
         s = prs.slides.add_slide(blank)
@@ -2482,20 +2530,25 @@ def export_pptx(plan: dict[str, Any], out_path: Path) -> dict[str, Any]:
         badge_ink = _contrast_text_rgb(accent_tuple)
         _add_progress_chrome(s, tpl, deck_num, total, animation, bar_style=bar_style)
 
-        mk_key = sl_data["motion_key"]
+        mk_key = str(sl_data.get("motion_key") or "").strip()
         custom_img = sl_data.get("custom_image")
         custom_img_fp = Path(custom_img["path"]) if (isinstance(custom_img, dict) and custom_img.get("path")) else None
         if custom_img_fp and custom_img_fp.exists():
             plate_fp = custom_img_fp
             caption_prefix = "AI VISUAL: " if custom_img.get("source") in ("gemini", "openai", "pollinations") else "IMAGE: "
             caption_text = custom_img.get("caption") or sl_data["title"]
-        else:
+        elif mk_key and mk_key in mk.MOTION_CATALOG:
             plate_fp = get_tinted_motion_asset(
                 mk_key, tpl.canvas, tpl.panel, animation=animation,
                 ink_hex=tpl.ink, primary_hex=tpl.primary, secondary_hex=tpl.secondary,
             )
             caption_prefix = "ANIMATION: " if animation else "VISUAL: "
             caption_text = mk.MOTION_CATALOG[mk_key]["desc"]
+        else:
+            plate_fp, caption_text = _resolve_fallback_visual_plate(
+                sl_data, plan["topic"], tpl.canvas, tpl.panel, tpl.primary, tpl.secondary, used_fallback_icons,
+            )
+            caption_prefix = "VISUAL: "
         bullets = sl_data["bullets"][:4]
         n_b = max(1, len(bullets))
         pill_txt = f"{sl_data['presenter_name']}" + (f" · {sl_data['presenter_id']}" if sl_data["presenter_id"] else "") + f"  ·  {sl_data['num']:02d}/{plan['slide_count']:02d}"
@@ -3179,6 +3232,7 @@ def export_pdf(plan: dict[str, Any], out_path: Path) -> None:
 
     # Content slides
     style = tpl_d.get("layout_style", "editorial")
+    used_fallback_icons: set[str] = set()
     for idx, sl_data in enumerate(plan["slides"]):
         step_idx += 1
         deck_num = step_idx
@@ -3197,17 +3251,22 @@ def export_pdf(plan: dict[str, Any], out_path: Path) -> None:
         d.text((66, 86), sl_data["title"], font=f_h2, fill=primary)
         d.line([(66, 164), (1534, 164)], fill=hairline, width=2)
 
+        mk_key = str(sl_data.get("motion_key") or "").strip()
         custom_img = sl_data.get("custom_image")
         custom_img_fp = Path(custom_img["path"]) if (isinstance(custom_img, dict) and custom_img.get("path")) else None
         if custom_img_fp and custom_img_fp.exists():
             static_fp = custom_img_fp
             pdf_caption = custom_img.get("caption") or sl_data["title"]
-        else:
+        elif mk_key and mk_key in mk.MOTION_CATALOG:
             static_fp = get_tinted_motion_asset(
-                sl_data["motion_key"], tpl_d["canvas"], tpl_d["panel"], animation=False,
+                mk_key, tpl_d["canvas"], tpl_d["panel"], animation=False,
                 ink_hex=tpl_d["ink"], primary_hex=tpl_d["primary"], secondary_hex=tpl_d["secondary"],
             )
-            pdf_caption = mk.MOTION_CATALOG[sl_data["motion_key"]]["desc"]
+            pdf_caption = mk.MOTION_CATALOG[mk_key]["desc"]
+        else:
+            static_fp, pdf_caption = _resolve_fallback_visual_plate(
+                sl_data, plan["topic"], tpl_d["canvas"], tpl_d["panel"], tpl_d["primary"], tpl_d["secondary"], used_fallback_icons,
+            )
         bullets = sl_data["bullets"][:4]
         if eff_style == "text_focus":
             d.rectangle([42, 186, 54, 814], fill=accent)
@@ -3504,8 +3563,10 @@ def export_docx(plan: dict[str, Any], out_path: Path) -> None:
         elif sl_data.get("custom_image"):
             cap_label = (sl_data["custom_image"].get("caption") or sl_data["title"])[:60]
             cue_txt = f"[Click to Slide {deck_slide_num} · Point to {cap_label} visual]"
-        else:
+        elif sl_data.get("motion_key") and sl_data["motion_key"] in mk.MOTION_CATALOG:
             cue_txt = f"[Click to Slide {deck_slide_num} · Point to {sl_data['motion_key'].replace('_', ' ')} visual]"
+        else:
+            cue_txt = f"[Click to Slide {deck_slide_num} · Pause on slide visual]"
         cp = doc.add_paragraph()
         cp.paragraph_format.space_after = DocxPt(2)
         cr = cp.add_run(cue_txt)

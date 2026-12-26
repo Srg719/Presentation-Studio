@@ -1105,6 +1105,71 @@ def main() -> None:
                 assert fim.size == (900, 560)
         print("[OK] Gemini Free Tier image guidance & 1-click offline /api/fill-free-icons (4x 900x560 plates) passed")
 
+        # 19. No unrelated CS/ML/Economics diagrams on non-matching topics + clean icon plate fallback
+        assert ds.pick_motion_key("Smoking effect", 1) == ""
+        assert ds.pick_motion_key("Nicotine Withdrawal and Receptor Realignment", 1) == ""
+        assert ds.pick_motion_key("Quitting Smoking", 0) == ""
+        assert ds.pick_motion_key("Applied Neural Signal Processing", 0) == "bci_eeg"
+        assert ds.pick_motion_key("Cybersecurity Threat Radar", 0) == "cyber_radar"
+        assert ds.pick_motion_key("Macroeconomics Inflation Policy", 0) == "econ_supply_demand"
+
+        assert ic_studio.search_icons("Nicotine Withdrawal Receptor", limit=5), "Expected icon matches for nicotine withdrawal"
+        assert ic_studio.search_icons("Smoking effect lung", limit=5), "Expected icon matches for smoking lung"
+        assert ic_studio.search_icons("Prevention policy", limit=5), "Expected icon matches for prevention policy"
+
+        r_smoke_prev = client.post("/api/preview-plan", json={
+            **payload_off,
+            "topic": "Nicotine Withdrawal and Receptor Realignment",
+            "slide_count": 4,
+            "template_key": "colophon",
+        })
+        assert r_smoke_prev.status_code == 200, r_smoke_prev.get_data(as_text=True)
+        smoke_plan = r_smoke_prev.get_json()["plan"]
+        assert all(sl.get("motion_key", "") == "" for sl in smoke_plan["slides"]), (
+            f"Unexpected motion keys on nicotine deck: {[s.get('motion_key') for s in smoke_plan['slides']]}"
+        )
+
+        # Ensure clearing motion_key via slide_overrides persists through build_slide_plan
+        r_clear_mk = client.post("/api/preview-plan", json={
+            **payload_off,
+            "topic": "Applied Neural Signal Processing",
+            "slide_count": 2,
+            "slide_overrides": {"1": {"motion_key": ""}},
+        })
+        assert r_clear_mk.status_code == 200
+        assert r_clear_mk.get_json()["plan"]["slides"][0]["motion_key"] == ""
+
+        # Export Quitting Smoking deck (PPTX + PDF + DOCX) with NO custom images and verify clean icon fallback + QA=0
+        r_smoke_gen = client.post("/api/generate", json={
+            **payload_off,
+            "topic": "Quitting Smoking",
+            "subtitle": "Nicotine withdrawal, lung recovery, and cessation support",
+            "slide_count": 4,
+            "template_key": "colophon",
+            "animation": True,
+            "outputs": ["pptx", "pdf", "docx"],
+            "output_prefix": "_test_v106_smoking",
+        })
+        assert r_smoke_gen.status_code == 200, r_smoke_gen.get_data(as_text=True)
+        smoke_gen = r_smoke_gen.get_json()
+        assert smoke_gen["qa"]["exit_code"] == 0, f"QA failed:\n{smoke_gen['qa']['report']}"
+        assert "Single-slide '!!' shapes" not in smoke_gen["qa"]["report"], f"Unexpected orphan warning:\n{smoke_gen['qa']['report']}"
+        for out_f in smoke_gen.get("files", []):
+            fp = ds.OUTPUT_DIR / out_f["filename"]
+            assert fp.exists() and fp.stat().st_size > 1000
+            created_files.append(fp)
+            if fp.suffix.lower() == ".pptx":
+                import zipfile
+                with zipfile.ZipFile(fp, "r") as zf:
+                    media = [n for n in zf.namelist() if n.startswith("ppt/media/")]
+                    assert any(n.endswith((".jpg", ".jpeg", ".png")) for n in media), "Expected icon plate images in PPTX"
+            if fp.suffix.lower() == ".docx":
+                d_smoke = Document(str(fp))
+                joined_txt = "\n".join(p.text for p in d_smoke.paragraphs)
+                assert "Point to  visual" not in joined_txt, "Empty motion_key leaked into DOCX cue"
+                assert "kpi bars" not in joined_txt.lower() and "neural network" not in joined_txt.lower()
+        print("[OK] Topic-aware diagram matching, expanded icon synonyms & smoking-deck icon fallback (QA=0) passed")
+
         print("\nALL PRESENTATION STUDIO TESTS PASSED.")
     finally:
         for fp in created_files:

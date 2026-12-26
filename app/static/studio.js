@@ -679,9 +679,29 @@
     state.slide_overrides = ov;
   }
 
+  function emptyVisualPlaceholderHtml(tpl, compact) {
+    var title = compact ? 'No visual yet' : 'No visual selected yet';
+    var sub = compact
+      ? 'Copy prompt, upload, or fill free icons'
+      : 'Use Fill free icons, Photos, Upload, or AI in Review all';
+    var styleStr = tpl
+      ? ' style="background:' + esc(tpl.panel || 'var(--bg-well)') + ';border-color:' + esc(tpl.hairline || 'var(--border)') + ';color:' + esc(tpl.muted || 'var(--text-muted)') + ';"'
+      : '';
+    return (
+      '<div class="visual-empty-placeholder' + (compact ? ' is-compact' : '') + '"' + styleStr + '>' +
+        '<div class="visual-empty-title"' + (tpl && tpl.ink ? ' style="color:' + esc(tpl.ink) + ';"' : '') + '>' + esc(title) + '</div>' +
+        '<div class="visual-empty-sub">' + esc(sub) + '</div>' +
+      '</div>'
+    );
+  }
+
   function populateDiagramSelect() {
     var sel = $('editSlideDiagram');
     sel.innerHTML = '';
+    var noneOpt = document.createElement('option');
+    noneOpt.value = '';
+    noneOpt.textContent = 'None (clean icon plate on export)';
+    sel.appendChild(noneOpt);
     Object.keys(state.motionCatalog).forEach(function (k) {
       var item = state.motionCatalog[k];
       if (item.category !== 'Domain Diagram') return;
@@ -1006,7 +1026,7 @@
           nextOv[String(sl.num)] = {
             title: sl.title,
             bullets: sl.bullets || [],
-            motion_key: sl.motion_key || prev.motion_key || 'system_pipeline',
+            motion_key: sl.motion_key || prev.motion_key || '',
             spoken: sl.spoken || '',
             custom_image: prev.custom_image || null,
             layout_override: prev.layout_override || '',
@@ -1133,7 +1153,7 @@
           var prev = state.slide_overrides[numKey] ? Object.assign({}, state.slide_overrides[numKey]) : (sl ? {
             title: sl.title,
             bullets: (sl.bullets || []).slice(),
-            motion_key: sl.motion_key || 'system_pipeline',
+            motion_key: sl.motion_key || '',
             spoken: sl.spoken || '',
             layout_override: sl.layout_override || '',
             presenter_override: sl.presenter_override || ''
@@ -1204,7 +1224,7 @@
           var prev = state.slide_overrides[numKey] ? Object.assign({}, state.slide_overrides[numKey]) : (sl ? {
             title: sl.title,
             bullets: (sl.bullets || []).slice(),
-            motion_key: sl.motion_key || 'system_pipeline',
+            motion_key: sl.motion_key || '',
             spoken: sl.spoken || '',
             layout_override: sl.layout_override || '',
             presenter_override: sl.presenter_override || ''
@@ -1235,7 +1255,7 @@
       state.slide_overrides[key] = {
         title: sl.title,
         bullets: (sl.bullets || []).slice(),
-        motion_key: sl.motion_key || 'system_pipeline',
+        motion_key: sl.motion_key || '',
         spoken: sl.spoken || '',
         custom_image: sl.custom_image || null,
         layout_override: sl.layout_override || '',
@@ -1315,8 +1335,13 @@
       card.setAttribute('data-slide-num', String(sl.num));
 
       var hasImg = Boolean(sl.custom_image && sl.custom_image.url);
-      var srcTxt = hasImg ? sourceLabel(sl.custom_image.source) : 'Built-in diagram';
-      var thumbUrl = hasImg ? sl.custom_image.url : motionUrl(sl.motion_key || 'system_pipeline', tpl, false);
+      var hasDiagram = !hasImg && Boolean(sl.motion_key);
+      var srcTxt = hasImg ? sourceLabel(sl.custom_image.source) : (hasDiagram ? 'Built-in diagram' : 'No visual yet');
+      var thumbInner = hasImg
+        ? '<img src="' + esc(sl.custom_image.url) + '" alt="Slide ' + esc(sl.num) + ' visual">'
+        : (hasDiagram
+          ? '<img src="' + esc(motionUrl(sl.motion_key, tpl, false)) + '" alt="Slide ' + esc(sl.num) + ' visual">'
+          : emptyVisualPlaceholderHtml(null, true));
 
       card.innerHTML =
         '<div class="review-card-head">' +
@@ -1333,7 +1358,7 @@
             '<textarea class="textarea ui-focus review-spoken-input" style="min-height:68px;" placeholder="Spoken script for this slide" aria-label="Slide ' + esc(sl.num) + ' spoken script">' + esc(sl.spoken || '') + '</textarea>' +
           '</div>' +
           '<div class="review-visual-col">' +
-            '<div class="review-thumb-box"><img src="' + esc(thumbUrl) + '" alt="Slide ' + esc(sl.num) + ' visual"></div>' +
+            '<div class="review-thumb-box">' + thumbInner + '</div>' +
             '<div class="review-card-actions">' +
               '<button type="button" class="btn btn-secondary ui-press ui-focus review-regen-btn">Regenerate AI</button>' +
               '<button type="button" class="btn btn-secondary ui-press ui-focus review-copy-btn" title="Copy image prompt for free Gemini or ChatGPT web chat">Copy prompt</button>' +
@@ -1348,7 +1373,7 @@
       var bulletsIn = card.querySelector('.review-bullets-input');
       var spokenIn = card.querySelector('.review-spoken-input');
       var statusEl = card.querySelector('.review-card-status');
-      var thumbImg = card.querySelector('.review-thumb-box img');
+      var thumbBox = card.querySelector('.review-thumb-box');
       var badgeEl = card.querySelector('.review-src-badge');
 
       function _syncText() {
@@ -1413,7 +1438,7 @@
             var ov = ensureOverrideForSlide(sl);
             ov.custom_image = res.data.image;
             sl.custom_image = res.data.image;
-            thumbImg.src = res.data.image.url;
+            if (thumbBox) thumbBox.innerHTML = '<img src="' + esc(res.data.image.url) + '" alt="Slide ' + esc(sl.num) + ' visual">';
             badgeEl.textContent = sourceLabel(res.data.image.source);
             badgeEl.classList.add('is-custom');
             statusEl.textContent = 'Updated with ' + sourceLabel(res.data.image.source) + '.';
@@ -1762,7 +1787,7 @@
     // Avoid overwriting cursor while user types in the active field
     if (document.activeElement !== $('editSlideTitle')) $('editSlideTitle').value = sl.title;
     if (document.activeElement !== $('editSlideBullets')) $('editSlideBullets').value = sl.bullets.join('\n');
-    if (document.activeElement !== $('editSlideDiagram')) $('editSlideDiagram').value = sl.motion_key;
+    if (document.activeElement !== $('editSlideDiagram')) $('editSlideDiagram').value = sl.motion_key || '';
     if (document.activeElement !== $('editSlideSpoken')) $('editSlideSpoken').value = sl.spoken;
     if ($('editSlideLayout') && document.activeElement !== $('editSlideLayout')) $('editSlideLayout').value = sl.layout_override || '';
     if ($('editSlidePresenter') && document.activeElement !== $('editSlidePresenter')) $('editSlidePresenter').value = sl.presenter_override || '';
@@ -1818,7 +1843,7 @@
     // Immediate local reflect on Slide Stage + Script tab
     if (title.trim()) sl.title = title.trim();
     if (bullets.length) sl.bullets = bullets;
-    if (diagram) sl.motion_key = diagram;
+    sl.motion_key = diagram || '';
     sl.spoken = spoken;
     sl.layout_override = layOv;
     sl.presenter_override = presOv;
@@ -2168,8 +2193,12 @@
       canvas.setAttribute('data-layout', effStyle);
       var accent = (entry.content_idx || 0) % 2 === 0 ? tpl.primary : tpl.secondary;
       var hasCustomImg = Boolean(sl.custom_image && sl.custom_image.url);
-      var mediaSrc = hasCustomImg ? esc(sl.custom_image.url) : motionUrl(sl.motion_key, tpl, plan.animation);
-      var visualAlt = hasCustomImg ? (sl.custom_image.caption || sl.title) : sl.motion_key;
+      var hasDiagram = !hasCustomImg && Boolean(sl.motion_key);
+      var mediaElHtml = hasCustomImg
+        ? '<img src="' + esc(sl.custom_image.url) + '" alt="' + esc(sl.custom_image.caption || sl.title) + '">'
+        : (hasDiagram
+          ? '<img src="' + esc(motionUrl(sl.motion_key, tpl, plan.animation)) + '" alt="' + esc(sl.motion_key) + '">'
+          : emptyVisualPlaceholderHtml(tpl, false));
       var badgeInk = hexLuminance(accent) > 0.52 ? '#111214' : '#FFFFFF';
       scriptLabel = 'Content slide ' + sl.num + ' — ' + sl.title;
       scriptPresenter = sl.presenter_name + (sl.presenter_id ? ' (' + sl.presenter_id + ')' : '');
@@ -2211,7 +2240,7 @@
           trackHtml +
           '<div>' + headHtml + '</div>' +
           '<div class="content-bento">' +
-            '<div class="bento-hero-media" style="background:' + esc(tpl.panel) + ';border-color:' + esc(tpl.hairline) + ';"><img src="' + mediaSrc + '" alt="' + esc(visualAlt) + '"></div>' +
+            '<div class="bento-hero-media" style="background:' + esc(tpl.panel) + ';border-color:' + esc(tpl.hairline) + ';">' + mediaElHtml + '</div>' +
             '<ul class="slide-bullets">' + bCardsR + '</ul>' +
           '</div>' +
           '<div class="slide-footer" style="color:' + esc(tpl.muted) + ';"><span>' + esc(footerLabel) + '</span>' + numStr + '</div>';
@@ -2230,7 +2259,9 @@
         var showCap = plan.show_visual_caption !== false;
         var descTxt = hasCustomImg
           ? (sl.custom_image.caption || sl.title)
-          : (state.motionCatalog[sl.motion_key] ? state.motionCatalog[sl.motion_key].desc : '');
+          : (hasDiagram && state.motionCatalog[sl.motion_key]
+            ? state.motionCatalog[sl.motion_key].desc
+            : 'Palette-matched icon plate generated on export.');
         var calloutHtml = showCap
           ? ('<div class="ic-callout" style="background:' + esc(tpl.panel) + ';border-color:' + esc(accent) + ';border-left:4px solid ' + esc(accent) + ';">' +
               '<strong style="color:' + esc(accent) + ';font-size:10px;">Key takeaway</strong>' +
@@ -2243,7 +2274,7 @@
           '<div class="content-infographic">' +
             '<div class="ic-top-row" style="grid-template-columns:repeat(' + topCols + ',minmax(0,1fr));">' + topRow + '</div>' +
             '<div class="ic-bottom-row"' + (showCap ? '' : ' style="grid-template-columns:1fr;"') + '>' +
-              '<div class="slide-media-box" style="background:' + esc(tpl.panel) + ';border-color:' + esc(tpl.hairline) + ';"><img src="' + mediaSrc + '" alt="' + esc(visualAlt) + '"></div>' +
+              '<div class="slide-media-box" style="background:' + esc(tpl.panel) + ';border-color:' + esc(tpl.hairline) + ';">' + mediaElHtml + '</div>' +
               calloutHtml +
             '</div>' +
           '</div>' +
@@ -2260,7 +2291,7 @@
               '<div class="wrapped-big-num" style="color:' + esc(tpl.secondary) + ';">' + String(sl.num).padStart(2, '0') + '</div>' +
               '<ul class="slide-bullets">' + wHtml + '</ul>' +
             '</div>' +
-            '<div class="slide-media-box" style="background:' + esc(tpl.panel) + ';border:2px solid ' + esc(accent) + ';padding:4px;"><img src="' + mediaSrc + '" alt="' + esc(visualAlt) + '"></div>' +
+            '<div class="slide-media-box" style="background:' + esc(tpl.panel) + ';border:2px solid ' + esc(accent) + ';padding:4px;">' + mediaElHtml + '</div>' +
           '</div>' +
           '<div class="slide-footer" style="color:' + esc(tpl.muted) + ';"><span>' + esc(footerLabel) + '</span>' + numStr + '</div>';
       } else if (effStyle === 'minimal_swiss') {
@@ -2278,7 +2309,7 @@
               '<div style="font-size:10px;color:' + esc(tpl.muted) + ';">' + esc(sl.section) + '<br>' + esc(sl.presenter_name) + '</div>' +
             '</div>' +
             '<ul class="slide-bullets">' + swHtml + '</ul>' +
-            '<div class="slide-media-box" style="background:' + esc(tpl.canvas) + ';border-color:' + esc(tpl.hairline) + ';"><img src="' + mediaSrc + '" alt="' + esc(visualAlt) + '"></div>' +
+            '<div class="slide-media-box" style="background:' + esc(tpl.canvas) + ';border-color:' + esc(tpl.hairline) + ';">' + mediaElHtml + '</div>' +
           '</div>' +
           '<div class="slide-footer" style="color:' + esc(tpl.muted) + ';"><span>' + esc(footerLabel) + '</span>' + numStr + '</div>';
       } else if (effStyle === 'editorial_zine') {
@@ -2291,7 +2322,7 @@
           trackHtml +
           '<div>' + headHtml + '</div>' +
           '<div class="content-zine" style="border:1px solid ' + esc(tpl.hairline) + ';border-left:4px solid ' + esc(accent) + ';">' +
-            '<div class="slide-media-box" style="background:' + esc(tpl.canvas) + ';border-color:' + esc(accent) + ';border-top:3px solid ' + esc(accent) + ';"><img src="' + mediaSrc + '" alt="' + esc(visualAlt) + '"></div>' +
+            '<div class="slide-media-box" style="background:' + esc(tpl.canvas) + ';border-color:' + esc(accent) + ';border-top:3px solid ' + esc(accent) + ';">' + mediaElHtml + '</div>' +
             '<ul class="slide-bullets" style="border-left:1px solid ' + esc(tpl.hairline) + ';padding-left:14px;">' + zHtml + '</ul>' +
           '</div>' +
           '<div class="slide-footer" style="color:' + esc(tpl.muted) + ';"><span>' + esc(footerLabel) + '</span>' + numStr + '</div>';
@@ -2304,7 +2335,7 @@
           '<div>' + headHtml + '</div>' +
           '<div class="slide-body">' +
             '<ul class="slide-bullets">' + bHtml + '</ul>' +
-            '<div class="slide-media-box" style="background:' + esc(tpl.canvas) + ';border-color:' + esc(tpl.hairline) + ';"><img src="' + mediaSrc + '" alt="' + esc(visualAlt) + '"></div>' +
+            '<div class="slide-media-box" style="background:' + esc(tpl.canvas) + ';border-color:' + esc(tpl.hairline) + ';">' + mediaElHtml + '</div>' +
           '</div>' +
           '<div class="slide-footer" style="color:' + esc(tpl.muted) + ';"><span>' + esc(footerLabel) + '</span>' + numStr + '</div>';
       }
