@@ -1,0 +1,50 @@
+# Python & Virtual Environment
+.venv/
+.pip_cache/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Office temporary lock files
+~$*.pptx
+~$*.docx
+~$*.xlsx
+
+# OS & Editor clutter
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+
+# Build & runtime artifacts
+build/
+dist/
+.pyinstaller_cache/
+app/uploads/
+*.spec
+templated_downloaded/
+pptx_output/
+studio_data/
+
+# Local agent plugins & private coursework
+.agents/
+decks/
+XRay_*
+Colophon_Template_Analysis.md
+Exploded_View_Template_Analysis.md
+PowerPoint_5_Cinematic_Morph_Tricks.md
+PowerPoint_Morph_Stencil_Technique.md
+
+# Keep only shared Presentation Studio assets
+assets/*
+!assets/icons/
+!assets/motion_kit/
+!assets/anim_4k_progress_node.gif
+!assets/anim_4k_progress_bar.gif
+
+# Keep only Presentation Studio scripts
+scripts/*
+!scripts/build_exe.ps1
+!scripts/make_studio_icon.py
+!scripts/test_studio_app.py
+!scripts/build_motion_showcase.py
