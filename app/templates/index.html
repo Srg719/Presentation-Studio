@@ -525,6 +525,15 @@
                 <span class="ui-state-done" aria-hidden="true">Script ready — review on stage</span>
               </span>
             </button>
+            <div class="sidebar-progress-box hidden" id="scriptProgressBox" role="status" aria-live="polite" style="margin-top:0;">
+              <div class="sidebar-progress-head">
+                <span class="sidebar-progress-label" id="scriptGenLabel">Preparing brief...</span>
+                <span class="gen-pct-sm mono" id="scriptGenPct">0%</span>
+              </div>
+              <div class="gen-rail gen-rail-sm">
+                <div class="gen-bar" id="scriptGenBar" style="width:0%;"></div>
+              </div>
+            </div>
             <div class="field-hint hidden" id="aiDraftStatus" role="status" aria-live="polite"></div>
           </div>
 
@@ -653,6 +662,15 @@
               <span class="ui-state-done" aria-hidden="true">Images ready to review</span>
             </span>
           </button>
+          <div class="sidebar-progress-box hidden" id="imgGenProgressBox" role="status" aria-live="polite" style="margin-top:8px;">
+            <div class="sidebar-progress-head">
+              <span class="sidebar-progress-label" id="imgGenLabel">Starting image generation...</span>
+              <span class="gen-pct-sm mono" id="imgGenPct">0%</span>
+            </div>
+            <div class="gen-rail gen-rail-sm">
+              <div class="gen-bar" id="imgGenBar" style="width:0%;"></div>
+            </div>
+          </div>
           <div class="field-hint hidden" id="deckImgGenStatus" role="status" aria-live="polite"></div>
         </div>
 
@@ -976,7 +994,7 @@
               </svg>
             </div>
             <div class="gen-head-copy">
-              <div class="gen-title">Building presentation package</div>
+              <div class="gen-title" id="stageGenTitle">Building presentation package</div>
               <div class="gen-subtitle" id="stageGenLabel">Starting build...</div>
             </div>
             <span class="gen-pct mono" id="stageGenPct">04%</span>

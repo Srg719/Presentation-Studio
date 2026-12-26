@@ -150,10 +150,10 @@
 /* ── Button states: pending keeps its width; success confirms once ──────────────────── */
 .ui-btn-state { display: inline-grid; place-items: center; }
 .ui-btn-state > * { grid-area: 1 / 1; transition: opacity 180ms var(--ui-ease-out), transform 260ms var(--ui-spring-snap); }
-.ui-btn-state > .ui-state-pending, .ui-btn-state > .ui-state-done { opacity: 0; transform: translateY(6px) scale(0.9); }
+.ui-btn-state > .ui-state-pending, .ui-btn-state > .ui-state-done { display: inline-flex; align-items: center; justify-content: center; gap: 8px; opacity: 0; transform: translateY(6px) scale(0.9); }
 .ui-btn-state[data-state="pending"] > .ui-state-label, .ui-btn-state[data-state="done"] > .ui-state-label { opacity: 0; transform: translateY(-6px) scale(0.96); }
 .ui-btn-state[data-state="pending"] > .ui-state-pending, .ui-btn-state[data-state="done"] > .ui-state-done { opacity: 1; transform: none; }
-.ui-spinner { width: 16px; height: 16px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: ui-spin 700ms linear infinite; }
+.ui-spinner { display: inline-block; flex: none; box-sizing: border-box; width: 15px; height: 15px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: ui-spin 700ms linear infinite; }
 @keyframes ui-spin { to { transform: rotate(360deg); } }
 
 /* ── Icon swap (copy → check, play → pause): the old icon leaves, the new one lands ─── */

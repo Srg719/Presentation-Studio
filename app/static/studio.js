@@ -947,7 +947,43 @@
       return Promise.reject(new Error('AI key required'));
     }
     var cfg = collectConfig();
+    var scriptInline = { box: 'scriptProgressBox', label: 'scriptGenLabel', pct: 'scriptGenPct', bar: 'scriptGenBar' };
+    var scriptSteps = [
+      { key: 'brief', label: 'Brief' },
+      { key: 'connect', label: 'AI model' },
+      { key: 'draft', label: 'Draft slides' },
+      { key: 'review', label: 'Review ready' }
+    ];
     _setDraftMsg('Generating tailored slides and spoken script with AI...', false);
+    startTaskProgress(
+      'Generating AI script',
+      scriptSteps,
+      'Preparing topic brief and slide structure...',
+      (cfg.topic || 'Presentation') + ' · ' + (cfg.slide_count || 8) + ' content slides',
+      scriptInline
+    );
+    setGenProgressUi(16, 'connect', 'Sending prompt to AI model...', 'Waiting for structured JSON slides');
+    var stageTimers = [
+      setTimeout(function () {
+        if (genActiveInline === scriptInline && genDisplayedPct < 88) {
+          setGenProgressUi(42, 'draft', 'Drafting slide headings and bullets...', 'Applying British English & direct voice rules');
+        }
+      }, 1100),
+      setTimeout(function () {
+        if (genActiveInline === scriptInline && genDisplayedPct < 88) {
+          setGenProgressUi(68, 'draft', 'Writing natural spoken scripts...', 'Structuring presenter cues and takeaways');
+        }
+      }, 3200),
+      setTimeout(function () {
+        if (genActiveInline === scriptInline && genDisplayedPct < 92) {
+          setGenProgressUi(84, 'review', 'Finalising slide JSON for review...', 'Almost ready to inspect on stage');
+        }
+      }, 6500)
+    ];
+    function _clearStageTimers() {
+      stageTimers.forEach(function (t) { clearTimeout(t); });
+    }
+
     return fetch('/api/draft-ai-slides', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -955,7 +991,9 @@
     })
       .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
       .then(function (res) {
+        _clearStageTimers();
         if (!res.ok) {
+          finishTaskProgress(false, '', '', scriptInline);
           _setDraftMsg(res.data.error || 'AI script generation failed.', true);
           throw new Error(res.data.error || 'AI script generation failed');
         }
@@ -983,9 +1021,22 @@
         var srcName = res.data.provider_label || (res.data.provider === 'openai' ? 'ChatGPT (OpenAI)' : 'Gemini AI');
         _setDraftMsg('Drafted ' + slides.length + ' slides with ' + srcName + '. Review every slide on the right.', false);
         saveDraft();
-        return fetchPreview().then(function () {
-          switchPreviewTab('review');
+        return finishTaskProgress(
+          true,
+          'Drafted ' + slides.length + ' slides with ' + srcName,
+          'Opening Review all workspace...',
+          scriptInline
+        ).then(function () {
+          return fetchPreview().then(function () {
+            switchPreviewTab('review');
+          });
         });
+      })
+      .catch(function (err) {
+        _clearStageTimers();
+        finishTaskProgress(false, '', '', scriptInline);
+        if (err && err.message) _setDraftMsg(err.message, true);
+        throw err;
       });
   }
 
@@ -1005,13 +1056,20 @@
     }
     var cfg = collectConfig();
     cfg.overwrite_existing = false;
+    var imgInline = { box: 'imgGenProgressBox', label: 'imgGenLabel', pct: 'imgGenPct', bar: 'imgGenBar' };
+    var imgSteps = [
+      { key: 'plan', label: 'Slide plan' },
+      { key: 'visuals', label: 'AI images' },
+      { key: 'review', label: 'Review ready' }
+    ];
     _setImgMsg('Starting AI image generation for slides without custom visuals...', false);
-    if ($('stageProgressOverlay')) {
-      setGenVisualPct(5);
-      setGenProgressUi(5, 'visuals', 'Generating AI slide images...', cfg.topic || '');
-      $('stageProgressOverlay').classList.add('is-visible');
-      $('stageProgressOverlay').setAttribute('aria-hidden', 'false');
-    }
+    startTaskProgress(
+      'Generating AI slide visuals',
+      imgSteps,
+      'Starting AI image generation...',
+      cfg.topic || 'Preparing slide prompts',
+      imgInline
+    );
 
     return fetch('/api/generate-deck-images-stream', {
       method: 'POST',
@@ -1032,8 +1090,7 @@
           try { evt = JSON.parse(t); } catch (e) { return; }
           if (evt.type === 'progress') {
             _setImgMsg(evt.label + (evt.detail ? ' — ' + evt.detail : ''), false);
-            setGenVisualPct(evt.pct || 0);
-            setGenProgressUi(evt.pct || 0, 'visuals', evt.label || 'Generating AI slide images...', evt.detail || '');
+            setGenProgressUi(evt.pct || 0, evt.stage || 'visuals', evt.label || 'Generating AI slide images...', evt.detail || '');
           } else if (evt.type === 'error') {
             throw new Error(evt.error || 'Image generation failed');
           } else if (evt.type === 'result') {
@@ -1087,19 +1144,14 @@
         if (failN) summary += ' ' + failN + ' slide(s) failed — retry or upload manually in Review all.';
         _setImgMsg(summary, failN > 0 && (data.generated || 0) === 0);
         saveDraft();
-        if ($('stageProgressOverlay')) {
-          $('stageProgressOverlay').classList.remove('is-visible');
-          $('stageProgressOverlay').setAttribute('aria-hidden', 'true');
-        }
-        return fetchPreview().then(function () {
-          switchPreviewTab('review');
+        return finishTaskProgress(true, summary, 'Opening Review all workspace...', imgInline).then(function () {
+          return fetchPreview().then(function () {
+            switchPreviewTab('review');
+          });
         });
       })
       .catch(function (err) {
-        if ($('stageProgressOverlay')) {
-          $('stageProgressOverlay').classList.remove('is-visible');
-          $('stageProgressOverlay').setAttribute('aria-hidden', 'true');
-        }
+        finishTaskProgress(false, '', '', imgInline);
         _setImgMsg((err && err.message) ? err.message : 'Image generation failed.', true);
         throw err;
       });
@@ -2346,6 +2398,7 @@
   var genDisplayedPct = 0;
   var genTargetPct = 0;
   var genStepsOrder = [];
+  var genActiveInline = null;
 
   function setGenVisualPct(pct) {
     var clamped = Math.max(0, Math.min(100, Math.round(pct)));
@@ -2355,14 +2408,14 @@
     if ($('sideGenPct')) $('sideGenPct').textContent = clamped + '%';
     if ($('stageGenBar')) $('stageGenBar').style.width = clamped + '%';
     if ($('sideGenBar')) $('sideGenBar').style.width = clamped + '%';
+    if (genActiveInline) {
+      if ($(genActiveInline.pct)) $(genActiveInline.pct).textContent = clamped + '%';
+      if ($(genActiveInline.bar)) $(genActiveInline.bar).style.width = clamped + '%';
+    }
   }
 
-  function renderGenSteps(cfg) {
-    genStepsOrder = [{ key: 'plan', label: 'Plan' }];
-    if (cfg.auto_generate_images) genStepsOrder.push({ key: 'visuals', label: 'AI visuals' });
-    if (cfg.outputs.indexOf('pptx') !== -1) genStepsOrder.push({ key: 'pptx', label: 'PPTX + QA' });
-    if (cfg.outputs.indexOf('pdf') !== -1) genStepsOrder.push({ key: 'pdf', label: 'PDF deck' });
-    if (cfg.outputs.indexOf('docx') !== -1) genStepsOrder.push({ key: 'docx', label: 'Word script' });
+  function renderStepChipsList(steps) {
+    genStepsOrder = steps || [];
     var box = $('stageGenSteps');
     if (!box) return;
     box.innerHTML = genStepsOrder.map(function (st) {
@@ -2371,6 +2424,73 @@
         '<span>' + esc(st.label) + '</span>' +
       '</span>';
     }).join('');
+  }
+
+  function renderGenSteps(cfg) {
+    var steps = [{ key: 'plan', label: 'Plan' }];
+    if (cfg.auto_generate_images) steps.push({ key: 'visuals', label: 'AI visuals' });
+    if (cfg.outputs.indexOf('pptx') !== -1) steps.push({ key: 'pptx', label: 'PPTX + QA' });
+    if (cfg.outputs.indexOf('pdf') !== -1) steps.push({ key: 'pdf', label: 'PDF deck' });
+    if (cfg.outputs.indexOf('docx') !== -1) steps.push({ key: 'docx', label: 'Word script' });
+    renderStepChipsList(steps);
+  }
+
+  function startTaskProgress(title, steps, initialLabel, initialDetail, inlineIds) {
+    genActiveInline = inlineIds || null;
+    genDisplayedPct = 0;
+    genTargetPct = 6;
+    if ($('stageGenTitle')) $('stageGenTitle').textContent = title || 'Working...';
+    renderStepChipsList(steps || []);
+    if ($('stageGenBar')) $('stageGenBar').removeAttribute('data-complete');
+    if (genActiveInline && $(genActiveInline.bar)) $(genActiveInline.bar).removeAttribute('data-complete');
+    setGenVisualPct(6);
+    setGenProgressUi(6, (steps && steps[0]) ? steps[0].key : 'plan', initialLabel || 'Starting...', initialDetail || '');
+    var overlay = $('stageProgressOverlay');
+    if (overlay) {
+      overlay.classList.add('is-visible');
+      overlay.setAttribute('aria-hidden', 'false');
+    }
+    if (genActiveInline && $(genActiveInline.box)) $(genActiveInline.box).classList.remove('hidden');
+
+    clearInterval(genPctTimer);
+    genPctTimer = setInterval(function () {
+      var softCap = Math.min(92, genTargetPct + 8);
+      if (genDisplayedPct < softCap) {
+        setGenVisualPct(genDisplayedPct + 1);
+      }
+    }, 180);
+  }
+
+  function finishTaskProgress(success, doneLabel, doneDetail, inlineIds) {
+    clearInterval(genPctTimer);
+    genPctTimer = null;
+    var targetInline = inlineIds || genActiveInline;
+    if (!success) {
+      var ovErr = $('stageProgressOverlay');
+      if (ovErr) {
+        ovErr.classList.remove('is-visible');
+        ovErr.setAttribute('aria-hidden', 'true');
+      }
+      if (targetInline && $(targetInline.box)) $(targetInline.box).classList.add('hidden');
+      genActiveInline = null;
+      return Promise.resolve();
+    }
+    if ($('stageGenBar')) $('stageGenBar').setAttribute('data-complete', 'true');
+    if (targetInline && $(targetInline.bar)) $(targetInline.bar).setAttribute('data-complete', 'true');
+    setGenProgressUi(100, 'done', doneLabel || 'Complete', doneDetail || '');
+    setGenVisualPct(100);
+    return new Promise(function (resolve) {
+      setTimeout(function () {
+        var ov = $('stageProgressOverlay');
+        if (ov) {
+          ov.classList.remove('is-visible');
+          ov.setAttribute('aria-hidden', 'true');
+        }
+        if (targetInline && $(targetInline.box)) $(targetInline.box).classList.add('hidden');
+        genActiveInline = null;
+        resolve();
+      }, 380);
+    });
   }
 
   function updateGenStepChips(stage) {
@@ -2404,14 +2524,17 @@
     if (label) {
       if ($('stageGenLabel')) $('stageGenLabel').textContent = label;
       if ($('sideGenLabel')) $('sideGenLabel').textContent = label;
+      if (genActiveInline && $(genActiveInline.label)) $(genActiveInline.label).textContent = label;
     }
     if (detail != null && $('stageGenDetail')) $('stageGenDetail').textContent = detail;
     if (stage) updateGenStepChips(stage);
   }
 
   function showGenProgress(cfg) {
+    genActiveInline = null;
     genDisplayedPct = 0;
     genTargetPct = 4;
+    if ($('stageGenTitle')) $('stageGenTitle').textContent = 'Building presentation package';
     renderGenSteps(cfg);
     if ($('stageGenBar')) $('stageGenBar').removeAttribute('data-complete');
     if ($('sideGenBar')) $('sideGenBar').removeAttribute('data-complete');
