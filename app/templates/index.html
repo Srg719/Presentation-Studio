@@ -322,20 +322,10 @@
 
       <button type="button" class="btn btn-ghost ui-press ui-focus" id="btnResetAll" title="Reset form to defaults">Reset</button>
 
-      <button type="button" class="btn btn-primary ui-press ui-press--on-dark ui-focus" id="btnGenerateTop">
-        <span class="ui-btn-state">
-          <span class="ui-state-label" style="display:inline-flex;align-items:center;gap:8px;">
-            <svg class="icon" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-            Generate deliverables
-          </span>
-          <span class="ui-state-pending" aria-hidden="true" style="display:inline-flex;align-items:center;gap:8px;">
-            <span class="ui-spinner"></span>
-            Building...
-          </span>
-          <span class="ui-state-done" aria-hidden="true" style="display:inline-flex;align-items:center;gap:6px;">
-            <svg class="icon" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"></polyline></svg>
-            Ready
-          </span>
+      <button type="button" class="btn btn-secondary ui-press ui-focus" id="btnOpenReviewTop" title="Inspect all slides, scripts and visuals before exporting">
+        <span style="display:inline-flex;align-items:center;gap:8px;">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+          Review &amp; export
         </span>
       </button>
     </div>
@@ -931,20 +921,10 @@
           </div>
         </details>
 
-        <button type="button" class="btn btn-primary btn-block ui-press ui-press--on-dark ui-focus" id="btnGenerateBottom">
-          <span class="ui-btn-state">
-            <span class="ui-state-label" style="display:inline-flex;align-items:center;gap:8px;">
-              <svg class="icon" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
-              Generate presentation package
-            </span>
-            <span class="ui-state-pending" aria-hidden="true" style="display:inline-flex;align-items:center;gap:8px;">
-              <span class="ui-spinner"></span>
-              Building package...
-            </span>
-            <span class="ui-state-done" aria-hidden="true" style="display:inline-flex;align-items:center;gap:6px;">
-              <svg class="icon" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"></polyline></svg>
-              Package ready
-            </span>
+        <button type="button" class="btn btn-secondary btn-block ui-press ui-focus" id="btnOpenReviewBottom">
+          <span style="display:inline-flex;align-items:center;gap:8px;">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+            Review all slides &amp; export
           </span>
         </button>
 
@@ -1187,7 +1167,13 @@
               <span class="review-pill" id="reviewScriptPill">Script: pending</span>
               <span class="review-pill" id="reviewVisualsPill">0 / 0 custom visuals</span>
             </div>
-            <button type="button" class="btn btn-primary ui-press ui-press--on-dark ui-focus" id="btnGenerateFromReview" style="height:32px;padding:0 14px;font-size:12.5px;">Generate final presentation</button>
+            <button type="button" class="btn btn-primary ui-press ui-press--on-dark ui-focus" id="btnGenerateFromReview" style="height:32px;padding:0 14px;font-size:12.5px;">
+              <span class="ui-btn-state">
+                <span class="ui-state-label">Generate final presentation</span>
+                <span class="ui-state-pending" aria-hidden="true"><span class="ui-spinner"></span> Building...</span>
+                <span class="ui-state-done" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"></polyline></svg> Package ready</span>
+              </span>
+            </button>
           </div>
           <div class="review-slide-list" id="reviewSlideList"></div>
           <input type="file" id="reviewUploadInput" accept=".png,.jpg,.jpeg,.webp,.gif" class="hidden">

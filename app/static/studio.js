@@ -353,6 +353,7 @@
     if ($('deckImageStyle')) $('deckImageStyle').value = state.image_style || 'editorial';
     if ($('editAiStyle')) $('editAiStyle').value = state.image_style || 'editorial';
     updateAiGateBanners();
+    updateReviewExportState();
     if ($('titleFontSelect')) $('titleFontSelect').value = state.title_font || '';
     if ($('bodyFontSelect')) $('bodyFontSelect').value = state.body_font || '';
     if ($('titleSizeRange')) $('titleSizeRange').value = String(state.title_size_pt || 32);
@@ -801,6 +802,7 @@
     } else if (state.previewTab === 'review') {
       renderReviewAll();
     }
+    updateReviewExportState();
   }
 
   function refreshAiHint() {
@@ -1202,6 +1204,31 @@
       vPill.textContent = customCount + ' / ' + slides.length + ' custom visuals';
       vPill.classList.toggle('is-ok', slides.length > 0 && customCount === slides.length);
     }
+    updateReviewExportState();
+  }
+
+  function updateReviewExportState() {
+    var btn = $('btnGenerateFromReview');
+    var needsScript = (
+      state.script_mode === 'generate' &&
+      !state.aiScriptDrafted &&
+      Object.keys(state.slide_overrides || {}).length === 0
+    );
+    if (btn) {
+      var locked = Boolean(aiTaskBusy || genBusy || needsScript);
+      btn.disabled = locked;
+      if (aiTaskBusy) {
+        btn.title = 'Wait for AI generation to finish before exporting';
+      } else if (genBusy) {
+        btn.title = 'Presentation build in progress';
+      } else if (needsScript) {
+        btn.title = 'Generate your script first (Step 1) or switch to Use own script';
+      } else {
+        btn.title = 'Export your reviewed slides to PPTX, PDF and Word';
+      }
+    }
+    if ($('btnDraftAiSlides')) $('btnDraftAiSlides').disabled = Boolean(aiTaskBusy || genBusy);
+    if ($('btnGenerateAllImages')) $('btnGenerateAllImages').disabled = Boolean(aiTaskBusy || genBusy);
   }
 
   function renderReviewAll() {
@@ -2394,6 +2421,7 @@
   }
 
   var genBusy = false;
+  var aiTaskBusy = false;
   var genPctTimer = null;
   var genDisplayedPct = 0;
   var genTargetPct = 0;
@@ -2436,7 +2464,9 @@
   }
 
   function startTaskProgress(title, steps, initialLabel, initialDetail, inlineIds) {
+    aiTaskBusy = true;
     genActiveInline = inlineIds || null;
+    updateReviewExportState();
     genDisplayedPct = 0;
     genTargetPct = 6;
     if ($('stageGenTitle')) $('stageGenTitle').textContent = title || 'Working...';
@@ -2464,6 +2494,7 @@
   function finishTaskProgress(success, doneLabel, doneDetail, inlineIds) {
     clearInterval(genPctTimer);
     genPctTimer = null;
+    aiTaskBusy = false;
     var targetInline = inlineIds || genActiveInline;
     if (!success) {
       var ovErr = $('stageProgressOverlay');
@@ -2473,6 +2504,7 @@
       }
       if (targetInline && $(targetInline.box)) $(targetInline.box).classList.add('hidden');
       genActiveInline = null;
+      updateReviewExportState();
       return Promise.resolve();
     }
     if ($('stageGenBar')) $('stageGenBar').setAttribute('data-complete', 'true');
@@ -2488,6 +2520,7 @@
         }
         if (targetInline && $(targetInline.box)) $(targetInline.box).classList.add('hidden');
         genActiveInline = null;
+        updateReviewExportState();
         resolve();
       }, 380);
     });
@@ -2568,7 +2601,7 @@
   }
 
   function syncBothGenButtons(mode) {
-    ['btnGenerateTop', 'btnGenerateBottom'].forEach(function (id) {
+    ['btnGenerateFromReview'].forEach(function (id) {
       var btn = $(id);
       if (!btn) return;
       var box = btn.querySelector('.ui-btn-state') || btn;
@@ -2767,21 +2800,31 @@
 
   function runGenerate() {
     if (genBusy) return Promise.resolve();
+    if (aiTaskBusy) {
+      showError('Wait for AI script or image generation to finish before exporting.');
+      return Promise.reject(new Error('AI task busy'));
+    }
     showError('');
     var cfg = collectConfig();
-    if (cfg.script_mode === 'generate' && !hasAiKey() && !state.aiScriptDrafted && !Object.keys(state.slide_overrides || {}).length) {
+    if (cfg.script_mode === 'generate' && !state.aiScriptDrafted && !Object.keys(state.slide_overrides || {}).length) {
       showError('Generate your script with Gemini / ChatGPT first (Step 1), or switch to Use own script / Import notes.');
-      BetterUI.shake($('btnGenerateBottom'));
       if ($('btnDraftAiSlides')) BetterUI.shake($('btnDraftAiSlides'));
+      if ($('btnGenerateFromReview')) BetterUI.shake($('btnGenerateFromReview'));
       return Promise.reject(new Error('Draft script first'));
+    }
+    if (state.previewTab !== 'review') {
+      switchPreviewTab('review');
+      showError('Review your slides and visuals here before generating the final presentation.');
+      return Promise.reject(new Error('Review required'));
     }
     if (!cfg.outputs.length) {
       showError('Select at least one output format (PPTX, PDF or Word)');
-      BetterUI.shake($('btnGenerateBottom'));
+      if ($('btnGenerateFromReview')) BetterUI.shake($('btnGenerateFromReview'));
       return Promise.reject(new Error('No format'));
     }
 
     genBusy = true;
+    updateReviewExportState();
     var startMs = (window.performance && performance.now) ? performance.now() : Date.now();
     syncBothGenButtons('pending');
     showGenProgress(cfg);
@@ -2812,6 +2855,7 @@
             renderGenerateResult(data);
             syncBothGenButtons('done');
             genBusy = false;
+            updateReviewExportState();
             resolve(data);
           }, holdMs);
         });
@@ -2819,10 +2863,10 @@
       .catch(function (err) {
         hideGenProgress();
         syncBothGenButtons('idle');
-        BetterUI.shake($('btnGenerateBottom'));
-        BetterUI.shake($('btnGenerateTop'));
+        if ($('btnGenerateFromReview')) BetterUI.shake($('btnGenerateFromReview'));
         showError((err && err.message) ? err.message : 'Generation failed');
         genBusy = false;
+        updateReviewExportState();
       });
   }
 
@@ -3538,8 +3582,12 @@
       schedulePreview();
     });
 
-    $('btnGenerateTop').addEventListener('click', function () { runGenerate(); });
-    $('btnGenerateBottom').addEventListener('click', function () { runGenerate(); });
+    if ($('btnOpenReviewTop')) {
+      $('btnOpenReviewTop').addEventListener('click', function () { switchPreviewTab('review'); });
+    }
+    if ($('btnOpenReviewBottom')) {
+      $('btnOpenReviewBottom').addEventListener('click', function () { switchPreviewTab('review'); });
+    }
   }
 
   var welcomeDismissed = false;
