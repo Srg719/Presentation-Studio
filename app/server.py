@@ -355,6 +355,18 @@ def api_render_icon():
         return jsonify({"error": str(exc)}), 500
 
 
+@app.route("/api/fill-free-icons", methods=["POST"])
+def api_fill_free_icons():
+    payload = request.get_json(silent=True) or {}
+    try:
+        result = ds.fill_deck_icon_visuals(payload)
+        return jsonify(result)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 500
+
+
 @app.route("/api/generate-image", methods=["POST"])
 def api_generate_image():
     payload = request.get_json(silent=True) or {}

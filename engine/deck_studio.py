@@ -1778,11 +1778,11 @@ def generate_deck_images(
             )
             return sl_item, meta, ""
         except Exception as exc:
-            return sl_item, None, str(exc)[:180]
+            return sl_item, None, str(exc)[:320]
 
     images_map: dict[str, dict[str, str]] = {}
     failed: list[dict[str, Any]] = []
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    with ThreadPoolExecutor(max_workers=2) as pool:
         futures = [pool.submit(_gen_one, sl) for sl in targets]
         for done_i, fut in enumerate(as_completed(futures), start=1):
             sl_item, meta, err_txt = fut.result()
@@ -1811,6 +1811,56 @@ def generate_deck_images(
         "requested": total_t,
         "failed": failed,
     }
+
+
+def fill_deck_icon_visuals(config: dict[str, Any]) -> dict[str, Any]:
+    """Generate distinct, palette-matched offline vector icon plates for slides without custom visuals."""
+    plan = build_slide_plan({**config, "preview_only": True})
+    overwrite_existing = bool(config.get("overwrite_existing", False))
+    targets = list(plan["slides"]) if overwrite_existing else [
+        sl for sl in plan["slides"] if not sl.get("custom_image")
+    ]
+    if not targets:
+        return {"images": {}, "generated": 0, "requested": 0}
+
+    tpl_d = plan["template"]
+    fallback_pool = (
+        "lightbulb", "chart-bar", "shield-check", "brain", "target",
+        "book-open", "globe", "trend-up", "atom", "presentation-chart",
+        "layers", "compass", "sparkle", "check-circle", "users-three",
+    )
+    used_icons: set[str] = set()
+    images_map: dict[str, dict[str, str]] = {}
+
+    for idx_t, sl_item in enumerate(targets):
+        query = f"{sl_item['title']} {sl_item.get('section', '')} {plan['topic']}".strip()
+        hits = icon_studio.search_icons(query, limit=12)
+        chosen = ""
+        for h in hits:
+            name = str(h.get("name") or "").strip()
+            if name and name not in used_icons:
+                chosen = name
+                break
+        if not chosen:
+            for fb in fallback_pool:
+                if fb not in used_icons:
+                    chosen = fb
+                    break
+        if not chosen:
+            chosen = hits[0]["name"] if hits else fallback_pool[idx_t % len(fallback_pool)]
+        used_icons.add(chosen)
+        meta = icon_studio.render_icon_plate(
+            chosen,
+            canvas_hex=tpl_d["canvas"],
+            panel_hex=tpl_d["panel"],
+            primary_hex=tpl_d["primary"],
+            secondary_hex=tpl_d["secondary"],
+            label=str(sl_item["title"] or "")[:44],
+            save_dir=SLIDE_IMAGES_DIR,
+        )
+        images_map[str(sl_item["num"])] = meta
+
+    return {"images": images_map, "generated": len(images_map), "requested": len(targets)}
 
 
 def build_slide_plan(config: dict[str, Any]) -> dict[str, Any]:

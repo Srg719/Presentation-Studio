@@ -216,6 +216,17 @@ def format_http_error(exc: Exception, provider_label: str = "AI provider") -> st
             raw_msg = str(exc.reason or "").strip()
 
         low = f"{err_code} {raw_msg}".lower()
+        if "free tier" in low and ("image" in low or "not available" in low or "limit: 0" in low):
+            return (
+                f"{provider_label}: Free Tier supports script generation, but AI image generation "
+                "requires Paid Tier billing on Google AI Studio. Use 'Fill free vector icon visuals' "
+                "or 'Copy prompt' + 'Upload image' in Review all."
+            )
+        if code == 429 and "limit: 0" in low and "gemini" in provider_label.lower():
+            return (
+                f"{provider_label}: Free Tier image quota is 0 (requires Paid Tier billing on Google AI Studio). "
+                "Use 'Fill free vector icon visuals' or 'Copy prompt' + 'Upload image' in Review all."
+            )
         if code == 401 or "invalid_api_key" in low or "api_key_invalid" in low or "invalid x-api-key" in low:
             return f"{provider_label}: Invalid API key (HTTP {code or 401}). Check for extra spaces or generate a new key."
         if code == 429 and any(k in low for k in ("insufficient_quota", "billing", "exceeded your current quota", "credit")):
@@ -310,7 +321,12 @@ def _generate_gemini_image(
     """Generate an image via Gemini Nano Banana (SDK + REST v1/v1beta multi-model fallback)."""
     base = validate_ai_base_url(base_url, _DEFAULT_GEMINI_BASE)
     aspect = _gemini_aspect_ratio(target_size)
-    image_models = ("gemini-nano-banana-2.1", "gemini-3.1-flash-lite-image", "gemini-2.5-flash-image")
+    image_models = (
+        "gemini-nano-banana-2.1",
+        "gemini-3.1-flash-image",
+        "gemini-3.1-flash-lite-image",
+        "gemini-2.5-flash-image",
+    )
     last_err: str = ""
 
     # Path A: official google-genai SDK when installed & using default Google endpoint
@@ -325,7 +341,6 @@ def _generate_gemini_image(
                         interaction = client.interactions.create(
                             model=model_name,
                             input=full_prompt,
-                            response_modalities=["image"],
                             response_format={"type": "image", "aspect_ratio": aspect},
                         )
                         out_img = getattr(interaction, "output_image", None)
@@ -333,13 +348,17 @@ def _generate_gemini_image(
                             return base64.b64decode(out_img.data)
                     except Exception as exc:
                         last_err = format_http_error(exc, f"Gemini ({model_name})")
+                        if "Invalid API key" in last_err or "Free Tier" in last_err or "No API credits" in last_err:
+                            raise RuntimeError(last_err) from exc
+        except RuntimeError:
+            raise
         except Exception as exc:
             last_err = format_http_error(exc, "Gemini SDK")
 
-    # Path B: zero-dependency HTTPS REST (works inside standalone .exe and custom Gemini proxies)
+    # Path B: zero-dependency HTTPS REST (official Interactions API Revision header)
     base_root = re.sub(r"/(v1beta|v1)$", "", base, flags=re.IGNORECASE).rstrip("/")
     for model_name in image_models:
-        for api_ver in ("v1", "v1beta"):
+        for api_ver in ("v1beta", "v1"):
             endpoint = f"{base_root}/{api_ver}/interactions"
             try:
                 data = _post_json(
@@ -347,10 +366,12 @@ def _generate_gemini_image(
                     {
                         "model": model_name,
                         "input": full_prompt,
-                        "response_modalities": ["image"],
                         "response_format": {"type": "image", "aspect_ratio": aspect},
                     },
-                    headers={"x-goog-api-key": api_key},
+                    headers={
+                        "x-goog-api-key": api_key,
+                        "Api-Revision": "2026-05-20",
+                    },
                     timeout_s=timeout_s,
                 )
                 b64 = _extract_gemini_image_b64(data)
@@ -358,7 +379,12 @@ def _generate_gemini_image(
                     return base64.b64decode(b64)
             except Exception as exc:
                 last_err = format_http_error(exc, f"Gemini ({model_name})")
-                if isinstance(exc, HTTPError) and exc.code in (401, 429):
+                if (
+                    "Invalid API key" in last_err
+                    or "Free Tier" in last_err
+                    or "No API credits" in last_err
+                    or (isinstance(exc, HTTPError) and exc.code in (401, 429))
+                ):
                     raise RuntimeError(last_err) from exc
                 continue
     if last_err:

@@ -1082,6 +1082,29 @@ def main() -> None:
         assert r_tc_q.status_code == 502 and "No API credits" in (r_tc_q.get_json() or {}).get("error", "")
         print("[OK] Resilient JSON parser, key auto-routing, exact HTTP diagnostics & /api/test-ai-connection passed")
 
+        # 18. Gemini Free Tier image diagnostic & 1-click offline /api/fill-free-icons
+        ft_body = b'{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"Quota exceeded for metric: limit: 0, model: gemini-nano-banana-2.1 (not available on the free tier)."}}'
+        ft_err = HTTPError("https://generativelanguage.googleapis.com/v1beta/interactions", 429, "Too Many Requests", {}, io.BytesIO(ft_body))
+        ft_msg = img_studio.format_http_error(ft_err, "Gemini (gemini-nano-banana-2.1)")
+        assert "Free Tier" in ft_msg and "Paid Tier billing" in ft_msg and "Fill free vector icon visuals" in ft_msg, f"Unexpected free tier msg: {ft_msg}"
+
+        r_fill = client.post("/api/fill-free-icons", json={
+            **payload_off,
+            "slide_count": 4,
+            "template_key": "colophon",
+        })
+        assert r_fill.status_code == 200, r_fill.get_data(as_text=True)
+        d_fill = r_fill.get_json()
+        assert d_fill["generated"] == 4 and len(d_fill["images"]) == 4
+        for _, f_meta in d_fill["images"].items():
+            assert f_meta["source"] == "icon"
+            fp = Path(f_meta["path"])
+            assert fp.exists()
+            created_slide_imgs.append(fp)
+            with Image.open(fp) as fim:
+                assert fim.size == (900, 560)
+        print("[OK] Gemini Free Tier image guidance & 1-click offline /api/fill-free-icons (4x 900x560 plates) passed")
+
         print("\nALL PRESENTATION STUDIO TESTS PASSED.")
     finally:
         for fp in created_files:

@@ -1141,10 +1141,22 @@
           prev.custom_image = imgs[numKey];
           state.slide_overrides[numKey] = prev;
         });
-        var failN = (data.failed || []).length;
+        var failList = data.failed || [];
+        var failN = failList.length;
         var summary = 'Generated ' + (data.generated || 0) + ' of ' + (data.requested || 0) + ' AI slide images.';
-        if (failN) summary += ' ' + failN + ' slide(s) failed — retry or upload manually in Review all.';
+        if (failN) {
+          var firstErr = (failList[0] && failList[0].error) ? failList[0].error : 'Provider rejected the request.';
+          summary += ' ' + failN + ' slide(s) failed: ' + firstErr;
+        }
         _setImgMsg(summary, failN > 0 && (data.generated || 0) === 0);
+        if (failN > 0 && (data.generated || 0) === 0) {
+          showError(summary);
+          finishTaskProgress(false, '', '', imgInline);
+          saveDraft();
+          return fetchPreview().then(function () {
+            switchPreviewTab('review');
+          });
+        }
         saveDraft();
         return finishTaskProgress(true, summary, 'Opening Review all workspace...', imgInline).then(function () {
           return fetchPreview().then(function () {
@@ -1155,6 +1167,62 @@
       .catch(function (err) {
         finishTaskProgress(false, '', '', imgInline);
         _setImgMsg((err && err.message) ? err.message : 'Image generation failed.', true);
+        throw err;
+      });
+  }
+
+  function handleFillFreeIcons() {
+    var statusEl = $('deckImgGenStatus');
+    function _setImgMsg(txt, err) {
+      if (!statusEl) return;
+      if (!txt) { statusEl.classList.add('hidden'); return; }
+      statusEl.textContent = txt;
+      statusEl.style.color = err ? 'var(--status-err)' : 'var(--text-secondary)';
+      statusEl.classList.remove('hidden');
+    }
+    var cfg = collectConfig();
+    _setImgMsg('Generating free palette-matched vector icon visuals...', false);
+    aiTaskBusy = true;
+    updateReviewExportState();
+    return fetch('/api/fill-free-icons', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(cfg)
+    })
+      .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
+      .then(function (res) {
+        aiTaskBusy = false;
+        if (!res.ok) {
+          updateReviewExportState();
+          _setImgMsg(res.data.error || 'Could not generate free icon visuals.', true);
+          throw new Error(res.data.error || 'Icon fill failed');
+        }
+        var imgs = res.data.images || {};
+        var plan = state.plan;
+        Object.keys(imgs).forEach(function (numKey) {
+          var sl = plan ? (plan.slides || []).find(function (s) { return String(s.num) === numKey; }) : null;
+          var prev = state.slide_overrides[numKey] ? Object.assign({}, state.slide_overrides[numKey]) : (sl ? {
+            title: sl.title,
+            bullets: (sl.bullets || []).slice(),
+            motion_key: sl.motion_key || 'system_pipeline',
+            spoken: sl.spoken || '',
+            layout_override: sl.layout_override || '',
+            presenter_override: sl.presenter_override || ''
+          } : {});
+          prev.custom_image = imgs[numKey];
+          state.slide_overrides[numKey] = prev;
+        });
+        _setImgMsg('Applied ' + (res.data.generated || 0) + ' free offline vector icon visuals. Review all slides on the right.', false);
+        showError('');
+        saveDraft();
+        updateReviewExportState();
+        return fetchPreview().then(function () {
+          switchPreviewTab('review');
+        });
+      })
+      .catch(function (err) {
+        aiTaskBusy = false;
+        updateReviewExportState();
         throw err;
       });
   }
@@ -1229,6 +1297,7 @@
     }
     if ($('btnDraftAiSlides')) $('btnDraftAiSlides').disabled = Boolean(aiTaskBusy || genBusy);
     if ($('btnGenerateAllImages')) $('btnGenerateAllImages').disabled = Boolean(aiTaskBusy || genBusy);
+    if ($('btnFillFreeIcons')) $('btnFillFreeIcons').disabled = Boolean(aiTaskBusy || genBusy);
   }
 
   function renderReviewAll() {
@@ -1267,6 +1336,7 @@
             '<div class="review-thumb-box"><img src="' + esc(thumbUrl) + '" alt="Slide ' + esc(sl.num) + ' visual"></div>' +
             '<div class="review-card-actions">' +
               '<button type="button" class="btn btn-secondary ui-press ui-focus review-regen-btn">Regenerate AI</button>' +
+              '<button type="button" class="btn btn-secondary ui-press ui-focus review-copy-btn" title="Copy image prompt for free Gemini or ChatGPT web chat">Copy prompt</button>' +
               '<button type="button" class="btn btn-secondary ui-press ui-focus review-upload-btn">Upload image</button>' +
               '<button type="button" class="btn btn-ghost ui-press ui-focus review-open-btn">Open in editor</button>' +
             '</div>' +
@@ -1358,6 +1428,31 @@
             statusEl.className = 'review-card-status is-err';
           });
       });
+
+      var copyBtn = card.querySelector('.review-copy-btn');
+      if (copyBtn) {
+        copyBtn.addEventListener('click', function () {
+          var bulletsTxt = (sl.bullets || []).slice(0, 3).join('; ');
+          var styleLabel = state.image_style || 'editorial';
+          var promptStr = (
+            'Create a clean 16:9 ' + styleLabel + ' presentation visual (no text, no watermarks) for: ' +
+            (state.topic || '') + ' — ' + (titleIn.value || sl.title || '') +
+            (bulletsTxt ? '. Key concepts: ' + bulletsTxt : '') + '.'
+          );
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(promptStr).then(function () {
+              statusEl.textContent = 'Copied prompt — paste in gemini.google.com or chatgpt.com, then click Upload image.';
+              statusEl.className = 'review-card-status is-ok';
+            }).catch(function () {
+              statusEl.textContent = promptStr;
+              statusEl.className = 'review-card-status';
+            });
+          } else {
+            statusEl.textContent = promptStr;
+            statusEl.className = 'review-card-status';
+          }
+        });
+      }
 
       card.querySelector('.review-upload-btn').addEventListener('click', function () {
         state.reviewUploadSlideNum = sl.num;
@@ -3155,6 +3250,11 @@
     if ($('btnGenerateAllImages')) {
       $('btnGenerateAllImages').addEventListener('click', function () {
         BetterUI.runWithState(this, function () { return handleGenerateAllImages(); });
+      });
+    }
+    if ($('btnFillFreeIcons')) {
+      $('btnFillFreeIcons').addEventListener('click', function () {
+        BetterUI.runWithState(this, function () { return handleFillFreeIcons(); });
       });
     }
     if ($('btnGenerateFromReview')) {
